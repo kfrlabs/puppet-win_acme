@@ -226,7 +226,7 @@ adapt, and reference your copy.
 
 ## Custom scripts (`win_acme::deployment::script`)
 
-For third-party applications. `$script` + 
+For third-party applications. `$script` +
 `$script_arguments` (default
 `{Thumbprint} {FriendlyName} {CommonName}`; add
 `-CredentialDir {CredentialDir}` for credentials).
