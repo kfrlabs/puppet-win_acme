@@ -1,0 +1,50 @@
+{
+  "name": "kfrlabs-win_acme",
+  "version": "0.1.0",
+  "author": "kfrlabs",
+  "summary": "Manages win-acme (wacs), a Windows ACMEv2 client, with Puppet",
+  "license": "Apache-2.0",
+  "source": "https://github.com/kfrlabs/puppet-win_acme",
+  "project_page": "https://github.com/kfrlabs/puppet-win_acme",
+  "issues_url": "https://github.com/kfrlabs/puppet-win_acme/issues",
+  "tags": [
+    "windows",
+    "acme",
+    "letsencrypt",
+    "win-acme",
+    "wacs",
+    "certificate",
+    "iis"
+  ],
+  "operatingsystem_support": [
+    {
+      "operatingsystem": "Windows",
+      "operatingsystemrelease": [
+        "2016",
+        "2019",
+        "2022",
+        "2025"
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "name": "puppet",
+      "version_requirement": ">= 8.0.0 < 10.0.0"
+    },
+    {
+      "name": "openvox",
+      "version_requirement": ">= 8.0.0 < 10.0.0"
+    }
+  ],
+  "dependencies": [
+    {
+      "name": "puppetlabs/stdlib",
+      "version_requirement": ">= 8.0.0 < 11.0.0"
+    },
+    {
+      "name": "puppet/archive",
+      "version_requirement": ">= 5.0.0 < 10.0.0"
+    }
+  ]
+}

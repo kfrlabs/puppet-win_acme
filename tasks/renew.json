@@ -1,0 +1,20 @@
+{
+  "description": "Run win-acme (wacs.exe) to renew certificates that are due (wacs.exe --renew). Optionally force renewal and/or target a single renewal by friendly name.",
+  "input_method": "powershell",
+  "parameters": {
+    "executable": {
+      "description": "Path to wacs.exe.",
+      "type": "String",
+      "default": "C:\\Program Files\\win-acme\\wacs.exe"
+    },
+    "friendlyname": {
+      "description": "Only renew the renewal(s) matching this friendly name pattern (--friendlyname). Supports * and ? wildcards.",
+      "type": "Optional[String[1]]"
+    },
+    "force": {
+      "description": "Always renew, disregarding certificate validity and the preferred schedule (--force).",
+      "type": "Boolean",
+      "default": false
+    }
+  }
+}

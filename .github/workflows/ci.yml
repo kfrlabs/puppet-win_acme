@@ -1,0 +1,72 @@
+---
+name: CI
+
+on:
+  pull_request: {}
+  push:
+    branches:
+      - main
+  workflow_dispatch: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate (lint, syntax, rubocop)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BUNDLE_WITHOUT: 'development:system_tests'
+      OPENVOX_GEM_VERSION: '>= 9.0.0'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+
+      - name: Run static validations
+        run: |
+          bundle exec rake validate
+          bundle exec rake lint
+          bundle exec rake check
+
+      - name: Run RuboCop
+        run: bundle exec rake rubocop
+
+      - name: Validate REFERENCE.md is up to date
+        run: bundle exec rake validate:strings
+
+  unit:
+    name: 'Unit (OpenVox ${{ matrix.openvox }} / Ruby ${{ matrix.ruby }})'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - openvox: '~> 8.0'
+            ruby: '3.2'
+          - openvox: '~> 9.0'
+            ruby: '3.3'
+    env:
+      BUNDLE_WITHOUT: 'development:system_tests'
+      OPENVOX_GEM_VERSION: ${{ matrix.openvox }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+
+      - name: Run unit tests
+        run: bundle exec rake spec

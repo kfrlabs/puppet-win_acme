@@ -1,0 +1,55 @@
+---
+# Acceptance smoke test: real `puppet apply` on a Windows runner.
+# Manual dispatch only in 0.1.0 - enable a weekly schedule after the
+# first green manual run (see docs/adr/0009-testing-and-ci.md).
+# Requires outbound HTTPS access to github.com release assets.
+name: Acceptance
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  windows-smoke:
+    name: 'Windows smoke (Server 2022, puppet apply)'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      BUNDLE_WITHOUT: 'development:system_tests'
+      OPENVOX_GEM_VERSION: '~> 9.0'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+
+      - name: Prepare module fixtures (stdlib, archive)
+        run: bundle exec rake fixtures:prep
+
+      - name: Apply win_acme (first run may change resources)
+        run: |
+          bundle exec puppet apply --detailed-exitcode --modulepath spec/fixtures/modules -e "include win_acme"
+          if ($LASTEXITCODE -notin @(0, 2)) { throw "First apply failed (exit $LASTEXITCODE)" }
+        shell: pwsh
+
+      - name: Apply win_acme again (must be idempotent)
+        run: >
+          bundle exec puppet apply --detailed-exitcode
+          --modulepath spec/fixtures/modules
+          -e "include win_acme";
+          if ($LASTEXITCODE -ne 0) { throw "Second apply was not idempotent (exit $LASTEXITCODE)" }
+        shell: pwsh
+
+      - name: Assert win-acme installation
+        run: |
+          if (-not (Test-Path 'C:\Program Files\win-acme\wacs.exe')) { throw 'wacs.exe missing' }
+          if (-not (Test-Path 'C:\Program Files\win-acme\settings.json')) { throw 'settings.json missing' }
+          $settings = Get-Content 'C:\Program Files\win-acme\settings.json' -Raw | ConvertFrom-Json
+          if ($settings.ACME.DefaultBaseUri -ne 'https://acme-v02.api.letsencrypt.org/') { throw "Unexpected DefaultBaseUri: $($settings.ACME.DefaultBaseUri)" }
+          Write-Output 'win-acme smoke test passed'
+        shell: pwsh

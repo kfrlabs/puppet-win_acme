@@ -1,0 +1,4 @@
+---
+# Windows-specific hiera data intentionally kept minimal in 0.1.0:
+# defaults live in the manifests (public API) and data/common.yaml
+# (release table). Add operating-system-specific overrides here as needed.

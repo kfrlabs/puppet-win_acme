@@ -1,0 +1,28 @@
+<%#-
+  win-acme settings.json managed by puppet-win_acme.
+  Only the keys below are managed (see the win_acme class parameters);
+  all other win-acme settings keep their upstream defaults from
+  settings_default.json, which ships with the release archive.
+  The rendered file must remain valid JSON - keep the structure flat.
+-%>
+{
+  "Client": {
+    "ClientName": "<%= $client_name %>",
+    "ConfigurationPath": null,
+    "LogPath": null,
+    "VersionCheck": false
+  },
+  "UI": {
+    "DateFormat": "yyyy/M/d H:mm:ss",
+    "PageSize": 50,
+    "TextEncoding": "utf-8"
+  },
+  "ACME": {
+    "DefaultBaseUri": "<%= $acme_server %>",
+    "DefaultBaseUriTest": "https://acme-staging-v02.api.letsencrypt.org/",
+    "PostAsGet": true
+  },
+  "Proxy": {
+    "Url": <%= $proxy_url_json %>
+  }
+}

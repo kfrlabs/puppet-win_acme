@@ -1,0 +1,11 @@
+{
+  "description": "List all win-acme renewals configured on the node (wacs.exe --list).",
+  "input_method": "powershell",
+  "parameters": {
+    "executable": {
+      "description": "Path to wacs.exe.",
+      "type": "String",
+      "default": "C:\\Program Files\\win-acme\\wacs.exe"
+    }
+  }
+}

@@ -1,0 +1,13 @@
+.bundle/
+.coverage/
+.yardoc/
+.git/
+.idea/
+.vagrant/
+.vscode/
+Gemfile.lock
+coverage/
+pkg/
+spec/fixtures/modules/
+spec/fixtures/manifests/
+vendor/

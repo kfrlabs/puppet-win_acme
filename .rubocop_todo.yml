@@ -1,0 +1,5 @@
+---
+# RuboCop exclusions for this module. Generated/updated with:
+#   bundle exec rubocop --auto-gen-config
+# Keep this file minimal: fix style issues in code instead of
+# excluding them here.
