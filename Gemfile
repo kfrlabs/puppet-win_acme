@@ -4,6 +4,11 @@ source 'https://rubygems.org'
 
 group :test do
   gem 'voxpupuli-test', '~> 15.0', :require => false
+  # facterdb's jgrep calls JSON.create_id=, removed in json >= 2.8.
+  # Fresh resolution on Ruby 3.2 picks jgrep 1.5.x + latest json and
+  # breaks spec loading; pin json 2.7 so CI is reproducible on both
+  # Ruby 3.2 (OpenVox 8) and Ruby 3.3 (OpenVox 9) matrix jobs.
+  gem 'json', '~> 2.7.0', :require => false
 end
 
 group :development do
