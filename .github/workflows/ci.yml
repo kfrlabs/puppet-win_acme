@@ -24,7 +24,7 @@ jobs:
       BUNDLE_WITHOUT: 'development:system_tests'
       OPENVOX_GEM_VERSION: '>= 9.0.0'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
@@ -60,7 +60,7 @@ jobs:
       BUNDLE_WITHOUT: 'development:system_tests'
       OPENVOX_GEM_VERSION: ${{ matrix.openvox }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
