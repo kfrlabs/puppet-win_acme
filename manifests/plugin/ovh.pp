@@ -172,7 +172,7 @@ define win_acme::plugin::ovh (
 
   file { $manifest_path:
     ensure  => if $ensure == 'present' { 'file' } else { 'absent' },
-    content => to_json($manifest),
+    content => stdlib::to_json($manifest),
     require => [
       File[$endpoint_file],
       File[$application_key_file],

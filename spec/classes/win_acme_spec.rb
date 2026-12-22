@@ -132,6 +132,15 @@ describe 'win_acme' do
           'content' => %r{"ReceiverAddresses": \[\]},
         )
       }
+
+      # ADR 0016: plaintext credential files below .puppet\secrets
+      # must not inherit the %programfiles% ACL (BUILTIN\Users read).
+      it {
+        is_expected.to contain_exec('win_acme secrets directory ACL').with(
+          'command' => %r{icacls\.exe.*\.puppet\\secrets.*/inheritance:r.*S-1-5-18.*S-1-5-32-544},
+          'unless'  => %r{S-1-5-32-545.*Get-Acl},
+        )
+      }
     end
   end
 
@@ -1175,5 +1184,35 @@ describe 'win_acme' do
 
     it { is_expected.not_to contain_class('win_acme::renewal') }
     it { is_expected.not_to contain_file('C:\\Program Files\\win-acme\\.puppet\\win-acme-renew.ps1') }
+  end
+
+  context 'with an install_dir in a user-writable location' do
+    let(:facts) do
+      {
+        'os' => {
+          'family' => 'Windows',
+          'name' => 'Windows',
+          'release' => { 'major' => '2022', 'full' => '10.0.20348' },
+        },
+      }
+    end
+    let(:params) { { install_dir: 'C:\\Users\\bob\\win-acme' } }
+
+    it { is_expected.to compile.and_raise_error(%r{user-writable location}) }
+  end
+
+  context 'with credentials embedded in proxy_url' do
+    let(:facts) do
+      {
+        'os' => {
+          'family' => 'Windows',
+          'name' => 'Windows',
+          'release' => { 'major' => '2022', 'full' => '10.0.20348' },
+        },
+      }
+    end
+    let(:params) { { proxy_url: 'http://user:pass@proxy.example.com:3128' } }
+
+    it { is_expected.to compile.and_raise_error(%r{\$proxy_url must not contain credentials}) }
   end
 end

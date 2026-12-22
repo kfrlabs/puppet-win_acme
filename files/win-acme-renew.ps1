@@ -234,6 +234,12 @@ function Get-CommonName {
     if ($subject -match '(^|,\s*)CN=([^,]+)') {
         return $Matches[2].Trim()
     }
+    # SAN-only certificates (empty subject, e.g. Pebble-issued)
+    # have no CN to match on: fall back to the first DNS SAN so
+    # friendly/common-name resolution still finds them.
+    if ($Cert.DnsNameList -and @($Cert.DnsNameList).Count -gt 0) {
+        return [string]@($Cert.DnsNameList)[0]
+    }
     return $subject
 }
 
@@ -271,7 +277,7 @@ function Resolve-Certificate {
         }
         try {
             foreach ($cert in $store.Certificates) {
-                if ($friendlyName -and $cert.FriendlyName -eq $friendlyName) {
+                if ($friendlyName -and $cert.FriendlyName -and ($cert.FriendlyName -eq $friendlyName -or $cert.FriendlyName.StartsWith($friendlyName + ' @ '))) {
                     $byFriendly += $cert
                 }
                 elseif ($commonName -and (Get-CommonName $cert) -eq $commonName) {

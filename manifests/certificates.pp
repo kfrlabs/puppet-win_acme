@@ -11,6 +11,20 @@
 # `win_acme::certificate`, not through this class directly. See
 # docs/adr/0012-certificate-resource-implementation.md.
 #
+# Security (ADR 0016): the `secrets` directory holds plaintext
+# credential files (DNS provider tokens, TSIG secrets, PFX/PEM
+# export passwords, script credentials) and win-acme's DPAPI
+# secret vault. A directory created below `%programfiles%`
+# inherits an ACL that grants `BUILTIN\Users` read access, which
+# would expose every secret to any standard local user. The
+# `win_acme secrets directory ACL` exec therefore removes
+# inheritance on the secrets directory and grants full control
+# only to SYSTEM (S-1-5-18) and Administrators (S-1-5-32-544),
+# recursively, whenever the guard detects a permissive ACE.
+# Every directory below `secrets\` (plugin/deployment credential
+# dirs) and every secret file ordered after this exec inherits
+# the locked-down ACL at creation time.
+#
 class win_acme::certificates {
   assert_private()
 
@@ -46,6 +60,24 @@ class win_acme::certificates {
   file { $secret_dir:
     ensure  => directory,
     require => File[$support_dir],
+  }
+
+  # Lock down the secrets directory (see the class header and
+  # ADR 0016). The guard fails (exit 1) when any Allow ACE for
+  # Users / Authenticated Users / Everyone / Guests is present on
+  # the directory; children inherit the corrected ACL, and the
+  # recursive icacls also repairs pre-existing secret files.
+  # Secret files in certificates/deployments require this class
+  # (and thus this exec); plugin/deployment secret base
+  # directories require the exec explicitly.
+  $powershell_exe = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+  $secret_acl_check = "${powershell_exe} -NoProfile -NonInteractive -Command \"\$bad = @('S-1-5-32-545','S-1-5-11','S-1-5-7','S-1-5-32-546'); \$aces = (Get-Acl -LiteralPath '${secret_dir}').Access | Where-Object { \$id = \$_.IdentityReference; try { \$sid = \$id.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { \$sid = [string]\$id.Value }; (\$bad -contains \$sid) -and (\$_.AccessControlType -eq 'Allow') }; if (\$aces) { exit 1 } else { exit 0 }\""
+  $secret_acl_command = "${powershell_exe} -NoProfile -NonInteractive -Command \"& 'C:\\Windows\\System32\\icacls.exe' '${secret_dir}' /inheritance:r /remove:g '*S-1-5-32-545' '*S-1-5-11' '*S-1-5-7' '*S-1-5-32-546' /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-18:F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-544:F' /T /C /Q; if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }\""
+
+  exec { 'win_acme secrets directory ACL':
+    command => $secret_acl_command,
+    unless  => $secret_acl_check,
+    require => File[$secret_dir],
   }
 
   file { $wrapper_path:

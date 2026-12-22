@@ -24,7 +24,12 @@ Facter.add('win_acme_certificates') do
     script = "#{install_dir}\\.puppet\\win-acme-facts.ps1"
     if File.exist?(script)
       command = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File \"#{script}\""
-      output = Facter::Util::Resolution.exec(command)
+      output = begin
+        result = Facter::Core::Execution.execute(command)
+        result.is_a?(String) ? result : result&.output
+      rescue StandardError
+        Facter::Util::Resolution.exec(command)
+      end
       begin
         parsed = JSON.parse(output.to_s.strip)
         parsed if parsed.is_a?(Hash)

@@ -1,6 +1,12 @@
 ---
 fixtures:
   repositories:
-    archive: https://github.com/voxpupuli/puppet-archive.git
-    stdlib: https://github.com/puppetlabs/puppetlabs-stdlib.git
-    scheduled_task: https://github.com/puppetlabs/puppetlabs-scheduled_task.git
+    archive:
+      repo: https://github.com/voxpupuli/puppet-archive.git
+      ref: v9.0.0
+    stdlib:
+      repo: https://github.com/puppetlabs/puppetlabs-stdlib.git
+      ref: v10.2.0
+    scheduled_task:
+      repo: https://github.com/puppetlabs/puppetlabs-scheduled_task.git
+      ref: v5.1.0

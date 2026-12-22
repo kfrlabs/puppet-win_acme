@@ -1,4 +1,7 @@
 ---
-# Windows-specific hiera data intentionally kept minimal in 0.1.0:
+# Windows-specific hiera data intentionally kept minimal:
 # defaults live in the manifests (public API) and data/common.yaml
-# (release table). Add operating-system-specific overrides here as needed.
+# (release table). Add operating-system-specific overrides here as
+# needed. The explicit empty hash keeps Hiera from warning that
+# this file "does not contain a valid yaml hash".
+{}

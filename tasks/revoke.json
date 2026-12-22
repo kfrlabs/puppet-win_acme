@@ -1,0 +1,19 @@
+{
+  "description": "Revoke the most recently issued certificate for a win-acme renewal (wacs.exe --revoke). Irreversible at the ACME server: the certificate stops being trusted immediately; the renewal itself is kept (remove it with win_acme::certificate ensure absent if needed). Identify the renewal by friendly name and/or renewal id.",
+  "input_method": "powershell",
+  "parameters": {
+    "executable": {
+      "description": "Path to wacs.exe.",
+      "type": "String",
+      "default": "C:\\Program Files\\win-acme\\wacs.exe"
+    },
+    "friendlyname": {
+      "description": "Win-acme friendly name of the renewal to revoke (--friendlyname).",
+      "type": "Optional[String[1]]"
+    },
+    "renewalid": {
+      "description": "Win-acme renewal id of the renewal to revoke (--id).",
+      "type": "Optional[String[1]]"
+    }
+  }
+}

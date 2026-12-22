@@ -214,7 +214,7 @@ define win_acme::plugin::script (
 
   file { $manifest_path:
     ensure  => if $ensure == 'present' { 'file' } else { 'absent' },
-    content => to_json($manifest),
+    content => stdlib::to_json($manifest),
     require => $manifest_require + [File[$secret_dir]],
   }
 }

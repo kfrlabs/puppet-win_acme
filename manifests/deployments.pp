@@ -64,7 +64,10 @@ class win_acme::deployments {
 
   file { $deployment_secret_dir:
     ensure  => directory,
-    require => File[$win_acme::certificates::secret_dir],
+    require => [
+      File[$win_acme::certificates::secret_dir],
+      Exec['win_acme secrets directory ACL'],
+    ],
   }
 
   file { $deployment_kinds.map |$kind| { "${deployment_secret_dir}\\${kind}" }:

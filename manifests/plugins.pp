@@ -41,7 +41,10 @@ class win_acme::plugins {
 
   file { $plugin_secret_dir:
     ensure  => directory,
-    require => File[$win_acme::certificates::secret_dir],
+    require => [
+      File[$win_acme::certificates::secret_dir],
+      Exec['win_acme secrets directory ACL'],
+    ],
   }
 
   file { $plugin_cache_dir:

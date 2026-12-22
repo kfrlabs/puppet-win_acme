@@ -1,20 +1,30 @@
 ---
-# Acceptance smoke test: real `puppet apply` on a Windows runner.
-# Manual dispatch only in 0.1.0 - enable a weekly schedule after the
-# first green manual run (see docs/adr/0009-testing-and-ci.md).
+# Acceptance smoke test: real `puppet apply` on Windows runners.
+# Weekly schedule plus manual dispatch (see docs/adr/0009-testing-and-ci.md
+# and ADR 0016). GitHub-hosted images only offer Server 2022/2025;
+# 2016/2019 are covered by the unit matrix (facterdb) and by manual
+# runs on dedicated hosts - see docs/quality-security-review.md.
 # Requires outbound HTTPS access to github.com release assets.
 name: Acceptance
 
 on:
   workflow_dispatch: {}
+  schedule:
+    # Mondays 05:27 UTC: catches upstream release-asset and
+    # dependency drift without spamming failure notifications.
+    - cron: '27 5 * * 1'
 
 permissions:
   contents: read
 
 jobs:
   windows-smoke:
-    name: 'Windows smoke (Server 2022, puppet apply)'
-    runs-on: windows-2022
+    name: 'Windows smoke (${{ matrix.os }}, puppet apply)'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
     timeout-minutes: 45
     env:
       BUNDLE_WITHOUT: 'development:system_tests'
@@ -56,4 +66,33 @@ jobs:
           if ($settings.Acme.DefaultBaseUri -ne 'https://acme-v02.api.letsencrypt.org/') { throw "Unexpected DefaultBaseUri: $($settings.Acme.DefaultBaseUri)" }
           if ($settings.Acme.DefaultBaseUriTest -ne 'https://acme-staging-v02.api.letsencrypt.org/') { throw "Unexpected DefaultBaseUriTest: $($settings.Acme.DefaultBaseUriTest)" }
           Write-Output 'win-acme smoke test passed'
+        shell: pwsh
+
+      - name: Assert secrets directory ACL is locked down (ADR 0016)
+        run: |
+          $bad = @('S-1-5-32-545', 'S-1-5-11', 'S-1-5-7', 'S-1-5-32-546')
+          $aces = (Get-Acl 'C:\Program Files\win-acme\.puppet\secrets').Access |
+            Where-Object {
+              $id = $_.IdentityReference
+              try { $sid = $id.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { $sid = [string]$id.Value }
+              ($bad -contains $sid) -and ($_.AccessControlType -eq 'Allow')
+            }
+          if ($aces) { throw "secrets directory still grants access to standard users: $($aces.SecurityIdentifier.Value -join ', ')" }
+          Write-Output 'secrets directory ACL OK (SYSTEM/Administrators only)'
+        shell: pwsh
+
+      - name: Apply a certificate ensured absent (idempotent cancel path)
+        run: |
+          $manifest = @'
+          include win_acme
+          win_acme::certificate { 'example.com':
+            ensure => 'absent',
+            source => 'manual',
+          }
+          '@
+          Set-Content -Path 'C:\test-cert-absent.pp' -Value $manifest
+          bundle exec puppet apply --detailed-exitcode --modulepath spec/fixtures/modules 'C:\test-cert-absent.pp'
+          if ($LASTEXITCODE -ne 0) { throw "certificate-absent apply failed (exit $LASTEXITCODE)" }
+          if (Test-Path 'C:\Program Files\win-acme\.puppet\certificates\example.com.json') { throw 'certificate state file still present after absent apply' }
+          Write-Output 'certificate-absent smoke test passed'
         shell: pwsh

@@ -21,7 +21,7 @@ describe 'win_acme_version' do
     before do
       allow(File).to receive(:exist?).and_call_original
       allow(File).to receive(:exist?).with('C:\\Program Files\\win-acme\\wacs.exe').and_return(true)
-      allow(Facter::Util::Resolution).to receive(:exec).with(%r{Get-Item.*wacs\.exe}).and_return("2.4.1.2444\n")
+      allow(Facter::Core::Execution).to receive(:execute).with(%r{Get-Item.*wacs\.exe}).and_return("2.4.1.2444\n")
     end
 
     it { expect(Facter.fact(:win_acme_version).value).to eq('2.4.1.2444') }
@@ -33,7 +33,7 @@ describe 'win_acme_version' do
       allow(ENV).to receive(:[]).with('WIN_ACME_INSTALL_DIR').and_return('D:\\Tools\\win-acme')
       allow(File).to receive(:exist?).and_call_original
       allow(File).to receive(:exist?).with('D:\\Tools\\win-acme\\wacs.exe').and_return(true)
-      allow(Facter::Util::Resolution).to receive(:exec).with(%r{Get-Item.*D:\\Tools\\win-acme\\wacs\.exe}).and_return("2.4.1.2444\n")
+      allow(Facter::Core::Execution).to receive(:execute).with(%r{Get-Item.*D:\\Tools\\win-acme\\wacs\.exe}).and_return("2.4.1.2444\n")
     end
 
     it { expect(Facter.fact(:win_acme_version).value).to eq('2.4.1.2444') }

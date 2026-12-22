@@ -283,7 +283,7 @@ define win_acme::deployment::instance (
   if $ensure == 'present' {
     file { $manifest_path:
       ensure  => file,
-      content => to_json($manifest),
+      content => stdlib::to_json($manifest),
       require => Class['win_acme::deployments'],
     }
 

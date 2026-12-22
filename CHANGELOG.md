@@ -5,6 +5,51 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Goal 7 milestone: security, compatibility and integration
+testing (see `docs/quality-security-review.md` and ADR 0016).
+
+### Security
+
+- Lock down `<install_dir>\.puppet\secrets\` (credential files,
+  export passwords, DPAPI vault) to SYSTEM/Administrators only;
+  it previously inherited the `%programfiles%` ACL, readable by
+  every standard local user.
+- Refuse `$install_dir` below a user profile, `Temp` or
+  `AppData` (the SYSTEM renewal task executes from there), and
+  refuse credentials embedded in `$proxy_url`.
+- Add the `win_acme::revoke` Bolt task for deliberate,
+  operator-triggered certificate revocation.
+
+### Fixed
+
+- Certificate name resolution in the shipped PowerShell helpers
+  (`win-acme-certificate.ps1`, `win-acme-deploy.ps1`,
+  `win-acme-facts.ps1`, `win-acme-renew.ps1`): match wacs store
+  copies named `"<friendly name> @ <date>"` and SAN-only
+  certificates (empty subject). Exact-match-only resolution
+  made the certificate guard fail against every real
+  wacs-issued certificate, re-issuing on every run (finding F11
+  in `docs/quality-security-review.md`, caught by a live Pebble
+  ACME test).
+- `win_acme::revoke` Bolt task wording now matches upstream
+  wacs semantics (revokes the most recent certificate; the
+  renewal is kept).
+
+### Changed
+
+- Require `puppetlabs/stdlib >= 9.0.0` and use `stdlib::to_json`
+  (removes stdlib 10 deprecation warnings on OpenVox 9).
+- Pin test fixtures (archive v9.0.0, stdlib v10.2.0,
+  scheduled_task v5.1.0) for reproducible CI/acceptance runs.
+- Facts use `Facter::Core::Execution.execute` with a legacy
+  fallback; the version fact escapes quotes in custom install
+  paths.
+- Acceptance workflow also runs on `windows-2025` (weekly
+  schedule) and asserts the secrets-directory ACL and the
+  certificate-absent path.
+
 ## [0.6.0] - 2026-12-22
 
 Goal 6 milestone: automatic renewal wrapper and certificate

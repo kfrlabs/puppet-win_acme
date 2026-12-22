@@ -11,8 +11,16 @@ Facter.add('win_acme_version') do
     install_dir = 'C:\\Program Files\\win-acme' if install_dir.empty?
     wacs_exe = "#{install_dir}\\wacs.exe"
     if File.exist?(wacs_exe)
-      command = "powershell.exe -NoProfile -NonInteractive -Command \"(Get-Item -LiteralPath '#{wacs_exe}').VersionInfo.FileVersion\""
-      version = Facter::Util::Resolution.exec(command)
+      # Escape single quotes for the PowerShell single-quoted string
+      # (a quote in WIN_ACME_INSTALL_DIR must not break out of it).
+      escaped_exe = wacs_exe.gsub("'", "''")
+      command = "powershell.exe -NoProfile -NonInteractive -Command \"(Get-Item -LiteralPath '#{escaped_exe}').VersionInfo.FileVersion\""
+      version = begin
+        result = Facter::Core::Execution.execute(command)
+        result.is_a?(String) ? result : result&.output
+      rescue StandardError
+        Facter::Util::Resolution.exec(command)
+      end
       version&.strip
     end
   end

@@ -75,7 +75,7 @@ class win_acme::renewal {
   # secrets on the node).
   file { $config_path:
     ensure  => file,
-    content => to_json({
+    content => stdlib::to_json({
       'wacs_exe'            => "${install_dir}\\wacs.exe",
       'state_dir'           => $win_acme::certificates::state_dir,
       'renewal_dir'         => $renewal_dir,

@@ -47,7 +47,7 @@ describe 'win_acme_certificates' do
     before do
       allow(File).to receive(:exist?).and_call_original
       allow(File).to receive(:exist?).with(facts_script).and_return(true)
-      allow(Facter::Util::Resolution).to receive(:exec).with(%r{win-acme-facts\.ps1}).and_return(sample_json)
+      allow(Facter::Core::Execution).to receive(:execute).with(%r{win-acme-facts\.ps1}).and_return(sample_json)
     end
 
     it 'reports subject, SANs, issuer, expiry, thumbprint and status' do
@@ -73,7 +73,7 @@ describe 'win_acme_certificates' do
       allow(ENV).to receive(:[]).with('WIN_ACME_INSTALL_DIR').and_return('D:\\Tools\\win-acme')
       allow(File).to receive(:exist?).and_call_original
       allow(File).to receive(:exist?).with('D:\\Tools\\win-acme\\.puppet\\win-acme-facts.ps1').and_return(true)
-      allow(Facter::Util::Resolution).to receive(:exec).with(%r{D:\\Tools\\win-acme\\.puppet\\win-acme-facts\.ps1}).and_return('{}')
+      allow(Facter::Core::Execution).to receive(:execute).with(%r{D:\\Tools\\win-acme\\.puppet\\win-acme-facts\.ps1}).and_return('{}')
     end
 
     it { expect(Facter.fact(:win_acme_certificates).value).to eq({}) }

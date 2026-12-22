@@ -72,6 +72,12 @@
 #   is cached in `<install_dir>\.cache\win-acme.zip` (its checksum
 #   drives idempotent installs/upgrades) and a `.win-acme-installed`
 #   marker records version, architecture, source URL and SHA-256.
+#   Locations inside a user profile, `Temp` or `AppData` are refused
+#   at compile time: the renewal task executes binaries and helper
+#   scripts from this directory as SYSTEM (see ADR 0016).
+#   Paths below a per-user profile, `Temp` or `AppData` are
+#   rejected at compile time: the renewal task runs as SYSTEM from
+#   this directory, so it must not be user-writable (ADR 0016).
 # @param download_url
 #   Optional override for the release asset URL, for example for an
 #   internal artifact mirror. Must be an `https://` (or trusted
@@ -115,7 +121,14 @@
 # @param proxy_url
 #   Proxy URL written to `settings.json` as `Proxy.Url`. When `undef`
 #   (the default) the template renders the win-acme default
-#   `[System]`, i.e. the system proxy configuration is used.
+#   `[System]`, i.e. the system proxy configuration is used. URLs
+#   embedding credentials (userinfo) are refused at compile time
+#   because `settings.json` stores the value in plain text
+#   readable by standard local users (see ADR 0016).
+#   Credentials embedded as userinfo (`scheme://user:pass@host`)
+#   are rejected at compile time because `settings.json` stores
+#   the value in plain text (ADR 0016); use an unauthenticated
+#   proxy or the system proxy configuration instead.
 # @param version_check
 #   Whether win-acme checks for new client versions
 #   (`Client.VersionCheck` in `settings.json`). Upstream default is
@@ -358,6 +371,23 @@ class win_acme (
 
   if $renewal_post_hook_arguments and !$renewal_post_hook {
     fail('win_acme: $renewal_post_hook_arguments is set but $renewal_post_hook is not; the arguments would never be used.')
+  }
+
+  # Security (ADR 0016): the scheduled renewal task runs as SYSTEM
+  # and executes wacs.exe and the .puppet\*.ps1 helpers from
+  # $install_dir. A user-writable location (per-user profile, Temp,
+  # AppData) would let a standard user replace those executables
+  # and gain code execution as SYSTEM at the next renewal.
+  if $install_dir =~ /(?i)\\(users|temp|appdata)(\\|\z)/ {
+    fail("win_acme: \$install_dir '${install_dir}' is inside a user-writable location (Users/Temp/AppData); the renewal task runs as SYSTEM from this directory. Choose an administrator-only directory such as 'C:\\Program Files\\win-acme'.")
+  }
+
+  # Security (ADR 0016): credentials embedded in $proxy_url would
+  # be written in plain text to settings.json (readable by standard
+  # users below %programfiles%). Use an unauthenticated proxy or
+  # the system proxy configuration instead.
+  if $proxy_url and $proxy_url =~ /\A[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/@]+@/ {
+    fail('win_acme: $proxy_url must not contain credentials (userinfo); settings.json stores it in plain text. Use an unauthenticated proxy or the system proxy configuration.')
   }
 
   $install_included = $manage_install or $manage_scheduled_task or $ensure == 'absent'

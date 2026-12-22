@@ -724,7 +724,7 @@ define win_acme::certificate (
 
     file { $state_file:
       ensure  => file,
-      content => to_json($desired_state),
+      content => stdlib::to_json($desired_state),
       require => Class['win_acme::certificates'],
     }
 
@@ -751,7 +751,7 @@ define win_acme::certificate (
     if !$deployments.empty {
       file { $deployment_set_path:
         ensure  => file,
-        content => to_json({
+        content => stdlib::to_json({
           'friendly_name' => $title,
           'common_name'   => $effective_common_name,
           'manifests'     => $deployment_manifest_paths,

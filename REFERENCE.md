@@ -67,6 +67,7 @@
 * [`deploy`](#deploy): Run the win-acme certificate deployment engine (win-acme-deploy.ps1) once: Test (change detection only), Apply (deploy one manifest when chan
 * [`list`](#list): List all win-acme renewals configured on the node (wacs.exe --list).
 * [`renew`](#renew): Run win-acme (wacs.exe) to renew certificates that are due (wacs.exe --renew). Optionally force renewal and/or target a single renewal by fri
+* [`revoke`](#revoke): Revoke a win-acme certificate and remove its renewal (wacs.exe --revoke). Irreversible at the ACME server: the certificate stops being truste
 * [`status`](#status): Report managed-certificate status without changing anything: per-certificate subject/SANs/issuer/expiry/thumbprint/status (from win-acme-fact
 
 ## Classes
@@ -209,6 +210,12 @@ renewal task runs `wacs.exe` from here. The verified release ZIP
 is cached in `<install_dir>\.cache\win-acme.zip` (its checksum
 drives idempotent installs/upgrades) and a `.win-acme-installed`
 marker records version, architecture, source URL and SHA-256.
+Locations inside a user profile, `Temp` or `AppData` are refused
+at compile time: the renewal task executes binaries and helper
+scripts from this directory as SYSTEM (see ADR 0016).
+Paths below a per-user profile, `Temp` or `AppData` are
+rejected at compile time: the renewal task runs as SYSTEM from
+this directory, so it must not be user-writable (ADR 0016).
 
 Default value: `'C:\Program Files\win-acme'`
 
@@ -294,7 +301,14 @@ Data type: `Optional[String[1]]`
 
 Proxy URL written to `settings.json` as `Proxy.Url`. When `undef`
 (the default) the template renders the win-acme default
-`[System]`, i.e. the system proxy configuration is used.
+`[System]`, i.e. the system proxy configuration is used. URLs
+embedding credentials (userinfo) are refused at compile time
+because `settings.json` stores the value in plain text
+readable by standard local users (see ADR 0016).
+Credentials embedded as userinfo (`scheme://user:pass@host`)
+are rejected at compile time because `settings.json` stores
+the value in plain text (ADR 0016); use an unauthenticated
+proxy or the system proxy configuration instead.
 
 Default value: `undef`
 
@@ -3467,6 +3481,32 @@ Only renew the renewal(s) matching this friendly name pattern (--friendlyname). 
 Data type: `Boolean`
 
 Always renew, disregarding certificate validity and the preferred schedule (--force).
+
+### <a name="revoke"></a>`revoke`
+
+Revoke a win-acme certificate and remove its renewal (wacs.exe --revoke). Irreversible at the ACME server: the certificate stops being trusted immediately. Identify the renewal by friendly name and/or renewal id.
+
+**Supports noop?** false
+
+#### Parameters
+
+##### `executable`
+
+Data type: `String`
+
+Path to wacs.exe.
+
+##### `friendlyname`
+
+Data type: `Optional[String[1]]`
+
+Win-acme friendly name of the renewal to revoke (--friendlyname).
+
+##### `renewalid`
+
+Data type: `Optional[String[1]]`
+
+Win-acme renewal id of the renewal to revoke (--id).
 
 ### <a name="status"></a>`status`
 

@@ -180,6 +180,12 @@ function Get-CommonName {
     if ($subject -match '(^|,\s*)CN=([^,]+)') {
         return $Matches[2].Trim()
     }
+    # SAN-only certificates (empty subject, e.g. Pebble-issued)
+    # have no CN to match on: fall back to the first DNS SAN so
+    # friendly/common-name resolution still finds them.
+    if ($Cert.DnsNameList -and @($Cert.DnsNameList).Count -gt 0) {
+        return [string]@($Cert.DnsNameList)[0]
+    }
     return $subject
 }
 
@@ -212,7 +218,7 @@ function Resolve-IssuedCertificate {
         }
         try {
             foreach ($cert in $store.Certificates) {
-                if ($friendlyName -and $cert.FriendlyName -eq $friendlyName) {
+                if ($friendlyName -and $cert.FriendlyName -and ($cert.FriendlyName -eq $friendlyName -or $cert.FriendlyName.StartsWith($friendlyName + ' @ '))) {
                     $byFriendly += $cert
                 }
                 elseif ($commonName -and (Get-CommonName $cert) -eq $commonName) {
@@ -464,8 +470,11 @@ function Test-CertStore {
     $renewalDays = Get-Prop $Config 'renewal_days'
     if ($null -eq $renewalDays) { $renewalDays = 55 }
     $deadline = (Get-Date).AddDays([double]$renewalDays)
+    # wacs stamps store copies as "<friendly name> @ <date>" and
+    # SAN-only certificates have an empty subject, so match the
+    # exact name, the wacs-suffixed name, the CN, or a DNS SAN.
     $candidates = @(Get-ChildItem -Path $StorePath -ErrorAction SilentlyContinue | Where-Object {
-        $_.FriendlyName -eq $title -or $_.Subject -like ("CN=" + $commonName + ",*") -or $_.Subject -eq ("CN=" + $commonName)
+        $_.FriendlyName -eq $title -or ($_.FriendlyName -and $_.FriendlyName.StartsWith($title + ' @ ')) -or $_.Subject -like ("CN=" + $commonName + ",*") -or $_.Subject -eq ("CN=" + $commonName) -or @($_.DnsNameList) -contains $commonName
     })
     $fresh = $candidates | Where-Object { $_.NotAfter -gt $deadline } | Sort-Object NotAfter -Descending | Select-Object -First 1
     return ($null -ne $fresh)

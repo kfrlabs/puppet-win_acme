@@ -158,7 +158,7 @@ define win_acme::plugin::rfc2136 (
 
   file { $manifest_path:
     ensure  => if $ensure == 'present' { 'file' } else { 'absent' },
-    content => to_json($manifest),
+    content => stdlib::to_json($manifest),
     require => if $ensure == 'present' {
       [File[$secret_file], Archive[$archive_path]]
     } else {

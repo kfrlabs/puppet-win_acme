@@ -88,7 +88,7 @@ supported through the `arch` parameter.
 
 Module dependencies (see `metadata.json`):
 
-* `puppetlabs/stdlib >= 8.0.0 < 11.0.0`
+* `puppetlabs/stdlib >= 9.0.0 < 11.0.0`
 * `puppet/archive >= 5.0.0 < 10.0.0`
 * `puppetlabs/scheduled_task >= 5.0.0 < 6.0.0` (provides the
   `scheduled_task` resource type)
@@ -149,12 +149,22 @@ Module dependencies (see `metadata.json`):
   into win-acme's DPAPI-encrypted secret vault
   (`<install_dir>\.puppet\secrets\win-acme-secrets.json`, pinned
   via `Secrets.Json.FilePath` in the managed `settings.json`) —
-  certificates reference them as `vault://json/...` only.
+  certificates reference them as `vault://json/...` only. The
+  whole `<install_dir>\.puppet\secrets\` tree (credential files,
+  export passwords and the vault) is locked down to
+  SYSTEM/Administrators only (ADR 0016) — without that it would
+  inherit the `%programfiles%` ACL and be readable by every
+  standard local user.
 
 The module does **not** register ACME accounts with fabricated
 state (win-acme creates the account on first unattended use), and
-it never revokes certificates — revocation stays a deliberate
-operator action.
+Puppet never revokes certificates — revocation stays a deliberate
+operator action via the `win_acme::revoke` Bolt task. For the
+same reason `$install_dir` inside a user profile, `Temp` or
+`AppData` is refused at compile time (the renewal task runs as
+SYSTEM from there), and `$proxy_url` must not embed credentials
+(`settings.json` stores it in plain text). See
+[docs/quality-security-review.md](docs/quality-security-review.md).
 
 ### Beginning with win_acme
 
@@ -265,6 +275,9 @@ bolt task run win_acme::deploy mode=Test manifestpath=... --nodes <node>
 
 # Report certificate expiry/status + last renewal run (read-only)
 bolt task run win_acme::status --nodes <node>
+
+# Revoke a certificate and remove its renewal (irreversible!)
+bolt task run win_acme::revoke friendlyname=example.com --nodes <node>
 ```
 
 ### Certificates
@@ -483,6 +496,7 @@ around scheduled renewals, complemented by the class-level
 * [DNS providers and authentication](docs/dns-providers.md)
 * [Certificate deployment](docs/deployment.md)
 * [Automatic renewal and certificate monitoring](docs/renewal-monitoring.md)
+* [Security review, compatibility matrix and test report](docs/quality-security-review.md)
 * Architecture Decision Records: [docs/adr/](docs/adr/)
 
 ## Limitations
