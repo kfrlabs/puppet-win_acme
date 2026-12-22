@@ -49,7 +49,11 @@ jobs:
         run: |
           if (-not (Test-Path 'C:\Program Files\win-acme\wacs.exe')) { throw 'wacs.exe missing' }
           if (-not (Test-Path 'C:\Program Files\win-acme\settings.json')) { throw 'settings.json missing' }
+          if (-not (Test-Path 'C:\Program Files\win-acme\.cache\win-acme.zip')) { throw 'cached release ZIP missing' }
+          if (-not (Test-Path 'C:\Program Files\win-acme\.win-acme-installed')) { throw 'install marker missing' }
+          if (-not (Get-ScheduledTask -TaskName 'win-acme renewal' -ErrorAction SilentlyContinue)) { throw 'win-acme renewal scheduled task missing' }
           $settings = Get-Content 'C:\Program Files\win-acme\settings.json' -Raw | ConvertFrom-Json
-          if ($settings.ACME.DefaultBaseUri -ne 'https://acme-v02.api.letsencrypt.org/') { throw "Unexpected DefaultBaseUri: $($settings.ACME.DefaultBaseUri)" }
+          if ($settings.Acme.DefaultBaseUri -ne 'https://acme-v02.api.letsencrypt.org/') { throw "Unexpected DefaultBaseUri: $($settings.Acme.DefaultBaseUri)" }
+          if ($settings.Acme.DefaultBaseUriTest -ne 'https://acme-staging-v02.api.letsencrypt.org/') { throw "Unexpected DefaultBaseUriTest: $($settings.Acme.DefaultBaseUriTest)" }
           Write-Output 'win-acme smoke test passed'
         shell: pwsh

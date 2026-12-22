@@ -1,6 +1,6 @@
 # ADR 0004: Install source — pinned GitHub release ZIP with SHA-256 verification
 
-- Status: Accepted
+- Status: Accepted (extraction mechanics amended by ADR 0010)
 - Date: 2026-12-22
 
 ## Context

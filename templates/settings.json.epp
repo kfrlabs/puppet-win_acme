@@ -2,27 +2,40 @@
   win-acme settings.json managed by puppet-win_acme.
   Only the keys below are managed (see the win_acme class parameters);
   all other win-acme settings keep their upstream defaults from
-  settings_default.json, which ships with the release archive.
-  The rendered file must remain valid JSON - keep the structure flat.
+  settings_default.json, which ships with the release archive and is
+  merged by win-acme for keys not present here.
+  Schema follows win-acme 2.4.x (`Acme`, nested `Notification.Email`);
+  earlier 2.2.x releases ignore unknown keys and keep their defaults
+  for the rest.
+  All dynamic string values arrive JSON-encoded (*_json parameters);
+  the rendered file must remain valid JSON - keep the structure flat.
 -%>
 {
   "Client": {
-    "ClientName": "<%= $client_name %>",
+    "ClientName": <%= $client_name_json %>,
     "ConfigurationPath": null,
     "LogPath": null,
-    "VersionCheck": false
+    "VersionCheck": <%= $version_check %>
   },
   "UI": {
     "DateFormat": "yyyy/M/d H:mm:ss",
     "PageSize": 50,
     "TextEncoding": "utf-8"
   },
-  "ACME": {
-    "DefaultBaseUri": "<%= $acme_server %>",
-    "DefaultBaseUriTest": "https://acme-staging-v02.api.letsencrypt.org/",
+  "Acme": {
+    "DefaultBaseUri": <%= $acme_server_json %>,
+    "DefaultBaseUriTest": <%= $acme_server_test_json %>,
     "PostAsGet": true
   },
   "Proxy": {
     "Url": <%= $proxy_url_json %>
+  },
+  "ScheduledTask": {
+    "RenewalDays": <%= $renewal_days %>
+  },
+  "Notification": {
+    "Email": {
+      "ReceiverAddresses": <%= $notification_receivers_json %>
+    }
   }
 }

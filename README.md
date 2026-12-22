@@ -29,13 +29,18 @@ but is written specifically for Windows and the win-acme plugin model.
 Windows-specific operations (archive extraction) use PowerShell, and
 Bolt tasks are provided for ad-hoc renewal operations.
 
-**Status: initial skeleton (0.1.0).** This release installs the
-win-acme client and manages its `settings.json`. Certificate and
-renewal management (`win_acme::certificate`) is designed — its public
-API is frozen and documented — but not yet implemented; it fails fast
-with a clear message. See
-[ADR 0006](docs/adr/0006-certificate-resource-design.md) and
-[Limitations](#limitations).
+**Status: 0.2.0 — installation and configuration.** This release
+installs a pinned win-acme release (idempotent, checksum-verified,
+upgradeable/downgradable by changing `$version`), manages
+`settings.json` (ACME server incl. Let's Encrypt production/staging
+presets, account/notification email, proxy and global defaults) and
+the daily `wacs.exe --renew` scheduled task. Certificate and renewal
+management (`win_acme::certificate`) is designed — its public API is
+frozen and documented — but not yet implemented; it fails fast with a
+clear message. See
+[ADR 0006](docs/adr/0006-certificate-resource-design.md),
+[ADR 0010](docs/adr/0010-install-idempotence-upgrade-scheduled-task.md)
+and [Limitations](#limitations).
 
 ## Setup
 
@@ -58,19 +63,33 @@ Module dependencies (see `metadata.json`):
 
 * `puppetlabs/stdlib >= 8.0.0 < 11.0.0`
 * `puppet/archive >= 5.0.0 < 10.0.0`
+* `puppetlabs/scheduled_task >= 5.0.0 < 6.0.0` (provides the
+  `scheduled_task` resource type)
 
 ### What win_acme affects
 
 * Downloads the pinned win-acme release ZIP over HTTPS and extracts
   it into `install_dir` (default `C:\Program Files\win-acme`),
-  verified against the release SHA-256 checksum.
-* Manages `settings.json` in `install_dir` (ACME server, client
-  name, proxy).
-* With `ensure => 'absent'`, removes `install_dir` recursively.
+  verified against the release SHA-256 checksum *before* extraction.
+  The verified ZIP is retained in `<install_dir>\.cache\win-acme.zip`
+  — its checksum makes installs idempotent and turns a `$version`
+  change (upgrade or downgrade) into a verified re-install — and a
+  `.win-acme-installed` marker records version/arch/source/SHA-256.
+* Manages `settings.json` in `install_dir` (ACME server + derived
+  test server, client name, account/notification email, proxy,
+  version check, renewal days). Set `manage_config => false` to
+  leave an existing hand-maintained `settings.json` untouched;
+  upgrades never overwrite `settings.json` (the release ZIP ships
+  only `settings_default.json`).
+* Manages the daily scheduled task `<client_name> renewal`
+  (default `win-acme renewal`, 09:00) running `wacs.exe --renew`.
+  Disable with `manage_scheduled_task => false`.
+* With `ensure => 'absent'`, removes the scheduled task first, then
+  `install_dir` recursively. win-acme state under
+  `%programdata%\win-acme\...` (accounts, renewals) is preserved.
 
-It does **not** yet create ACME accounts, request certificates,
-create renewal scheduled tasks, or touch IIS bindings. Nothing else
-on the node is modified.
+It does **not** yet create ACME accounts, request certificates, or
+touch IIS bindings. Nothing else on the node is modified.
 
 ### Beginning with win_acme
 
@@ -87,23 +106,48 @@ include win_acme
 ## Usage
 
 Install win-acme with defaults (version `2.4.1.2444`, `x64`,
-Let's Encrypt as ACME server):
+Let's Encrypt production, daily renewal task):
 
 ```puppet
 include win_acme
 ```
 
-Pin a version, architecture and ACME server:
+Pin a version, architecture and ACME server (presets `letsencrypt`,
+`letsencrypt-staging`, `zerossl`, or any explicit `https://` URL):
 
 ```puppet
 class { 'win_acme':
   version     => '2.4.1.2444',
   arch        => 'x64',
-  acme_server => 'https://acme-v02.api.letsencrypt.org/',
+  acme_server => 'letsencrypt',
 }
 ```
 
-Install from an internal mirror (checksum required):
+Use the Let's Encrypt staging server (e.g. for testing; the
+production endpoint is written as the test server automatically)
+and set the contact/notification email:
+
+```puppet
+class { 'win_acme':
+  acme_server   => 'letsencrypt-staging',
+  account_email => 'acme-admin@example.com',
+}
+```
+
+Upgrade or downgrade by changing `$version`. Known releases with
+verified checksums are `2.4.1.2444` (default) and `2.2.9.1701`;
+any other version requires an explicit `download_url` + `checksum`.
+`settings.json` and win-acme's `%programdata%` state survive the
+program-file replacement:
+
+```puppet
+class { 'win_acme':
+  version => '2.2.9.1701', # downgrade; omit/change back to upgrade
+}
+```
+
+Install from an internal mirror (HTTPS URL + checksum both required;
+never reused silently from the release table):
 
 ```puppet
 class { 'win_acme':
@@ -112,13 +156,28 @@ class { 'win_acme':
 }
 ```
 
-Remove win-acme:
+Adjust the renewal schedule/global defaults, or opt out of task /
+settings management entirely:
+
+```puppet
+class { 'win_acme':
+  renewal_days        => 30,
+  scheduled_task_time => '03:30',
+  # manage_scheduled_task => false, # do not touch the task
+  # manage_config         => false, # keep hand-maintained settings.json
+}
+```
+
+Remove win-acme (scheduled task first, then the install directory;
+`%programdata%` state is kept):
 
 ```puppet
 class { 'win_acme':
   ensure => 'absent',
 }
 ```
+
+See `examples/` for ready-to-use declarations.
 
 ### Bolt tasks
 
@@ -157,18 +216,26 @@ win_acme::certificate { 'example.com':
 
 ## Limitations
 
-* Certificate/renewal management is designed but not implemented in
-  0.1.0 (see ADR 0006). Plan a follow-up milestone before relying on
-  this module for issuance.
+* Certificate/renewal management is designed but not implemented yet
+  (see ADR 0006). Plan a follow-up milestone before relying on this
+  module for issuance. ACME *account* registration likewise happens
+  inside `wacs.exe` on first unattended registration; the module
+  only configures the contact/notification email in `settings.json`
+  (ADR 0011).
 * Only the `pluggable` win-acme release edition is supported
   (upstream stopped shipping `trimmed` assets in 2.4.x; see
   [ADR 0004](docs/adr/0004-install-source.md)).
 * Only known releases (with published URL + SHA-256 in
-  `data/common.yaml`) can be installed unless `$download_url` and
-  `$checksum` are set explicitly.
+  `data/common.yaml`: `2.4.1.2444` and `2.2.9.1701`) can be installed
+  unless `$download_url` and `$checksum` are set explicitly.
 * `settings.json` management covers a deliberate subset of win-acme
-  settings (ACME server, client name, proxy). Other settings keep
-  upstream defaults from `settings_default.json`.
+  settings (ACME server/test server, client name, account email,
+  proxy, version check, renewal days). Other settings keep upstream
+  defaults from `settings_default.json`. The notification email uses
+  the 2.4.x schema and has no effect on 2.2.x (ADR 0011).
+* If extraction is interrupted mid-way, delete
+  `<install_dir>\.cache\win-acme.zip` to force a verified
+  re-download/re-extraction on the next run (ADR 0010).
 * The `win_acme_version` / `win_acme_installed` facts check the
   default install directory; they do not follow a custom
   `$install_dir`.

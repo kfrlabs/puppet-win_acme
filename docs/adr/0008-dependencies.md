@@ -23,6 +23,11 @@ platform modules, but this Windows-only module needs far fewer.
   source is the upstream ZIP, ADR 0004), IIS modules (bindings
   are managed by win-acme itself, future ADR 0006 milestone),
   `puppetlabs-powershell` (tasks are plain Bolt PowerShell).
+* Amended 2026-12-22 (0.2.0, ADR 0010): `puppetlabs/scheduled_task
+  >= 5.0.0 < 6.0.0` — provides the `scheduled_task` resource type
+  used for the managed `wacs.exe --renew` task. The type is not part
+  of core Puppet/OpenVox, hence the explicit dependency (same
+  pattern as `puppet/archive`).
 
 ## Consequences
 

@@ -1,6 +1,6 @@
 {
   "name": "kfrlabs-win_acme",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "kfrlabs",
   "summary": "Manages win-acme (wacs), a Windows ACMEv2 client, with Puppet",
   "license": "Apache-2.0",
@@ -45,6 +45,10 @@
     {
       "name": "puppet/archive",
       "version_requirement": ">= 5.0.0 < 10.0.0"
+    },
+    {
+      "name": "puppetlabs/scheduled_task",
+      "version_requirement": ">= 5.0.0 < 6.0.0"
     }
   ]
 }

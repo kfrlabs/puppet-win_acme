@@ -1,8 +1,11 @@
 ---
 # Known win-acme releases: download URL and SHA-256 checksum per architecture.
-# Checksums are the sha256 digests published with the GitHub release assets
-# (win-acme/win-acme). Explicit $download_url / $checksum class parameters
-# always take precedence over this table. See docs/adr/0004-install-source.md.
+# Checksums are the sha256 digests of the GitHub release assets
+# (win-acme/win-acme): published in the GitHub API for v2.4.1, and computed
+# locally from the official v2.2.9.1701 assets for the older release (the
+# GitHub API carries no digest for pre-2.4 releases). Explicit
+# $download_url / $checksum class parameters always take precedence over
+# this table. See docs/adr/0004-install-source.md.
 win_acme::releases:
   2.4.1.2444:
     x64:
@@ -14,3 +17,13 @@ win_acme::releases:
     arm64:
       url: 'https://github.com/win-acme/win-acme/releases/download/v2.4.1/win-acme.v2.4.1.2444.arm64.pluggable.zip'
       checksum: 'a2861952075b6582692ebd7e8915132f7e0926efcab3d30300e02467547665e7'
+  2.2.9.1701:
+    x64:
+      url: 'https://github.com/win-acme/win-acme/releases/download/v2.2.9.1701/win-acme.v2.2.9.1701.x64.pluggable.zip'
+      checksum: 'a2c874e9893a1d91e0329887f72c067dcc49800a49963fa7d61c5a4e09058f0c'
+    x86:
+      url: 'https://github.com/win-acme/win-acme/releases/download/v2.2.9.1701/win-acme.v2.2.9.1701.x86.pluggable.zip'
+      checksum: '5d9159c0c47db815534ebaa6d0252eb6e81d4d574549e6bb8a50a4f7a9319d30'
+    arm64:
+      url: 'https://github.com/win-acme/win-acme/releases/download/v2.2.9.1701/win-acme.v2.2.9.1701.arm64.pluggable.zip'
+      checksum: '56126518f2f8d735421d8da8d125a1ffc100388d4b43c0329f9a5e71de0a5872'

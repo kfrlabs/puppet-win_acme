@@ -22,6 +22,9 @@
 ### Data types
 
 * [`Win_acme::Arch`](#Win_acme--Arch): CPU architecture of the win-acme release asset to install. Matches the architecture suffixes used by upstream win-acme release assets: win-ac
+* [`Win_acme::Checksum`](#Win_acme--Checksum): SHA-256 checksum (hexadecimal) of a win-acme release asset. The archive resource verifies the downloaded ZIP against this digest before extra
+* [`Win_acme::DownloadUrl`](#Win_acme--DownloadUrl): Download URL for a win-acme release asset. Only TLS-protected transports are accepted: `https://` for artifact mirrors (and the official GitH
+* [`Win_acme::Email`](#Win_acme--Email): Email address accepted for win-acme contact/notification settings. Deliberately a pragmatic shape check (local@domain.tld), not a full RFC 53
 * [`Win_acme::Source`](#Win_acme--Source): Source plugin used by a win-acme renewal to enumerate the hosts that a certificate is requested for. Mirrors the wacs --source CLI argument.
 * [`Win_acme::Validation`](#Win_acme--Validation): Validation plugin used by a win-acme renewal to prove control over the requested host names. Mirrors the wacs --validation CLI argument. Used
 * [`Win_acme::Version`](#Win_acme--Version): Full win-acme build version, including the upstream build number (for example 2.4.1.2444). This is the <version> component of both the GitHub
@@ -51,7 +54,16 @@ include win_acme
 class { 'win_acme':
   version     => '2.4.1.2444',
   arch        => 'x64',
-  acme_server => 'https://acme-v02.api.letsencrypt.org/',
+  acme_server => 'letsencrypt',
+}
+```
+
+##### Using the Let's Encrypt staging server (testing)
+
+```puppet
+class { 'win_acme':
+  acme_server   => 'letsencrypt-staging',
+  account_email => 'acme-admin@example.com',
 }
 ```
 
@@ -61,6 +73,14 @@ class { 'win_acme':
 class { 'win_acme':
   download_url => 'https://artifacts.example.com/win-acme/v2.4.1.2444/win-acme.v2.4.1.2444.x64.pluggable.zip',
   checksum     => '2faa095ea5264191a219b6935d56e59e2ef6153ab651d919e009ecfe72371630',
+}
+```
+
+##### Removing win-acme (install directory and scheduled task)
+
+```puppet
+class { 'win_acme':
+  ensure => 'absent',
 }
 ```
 
@@ -75,8 +95,15 @@ The following parameters are available in the `win_acme` class:
 * [`download_url`](#-win_acme--download_url)
 * [`checksum`](#-win_acme--checksum)
 * [`acme_server`](#-win_acme--acme_server)
+* [`acme_server_test`](#-win_acme--acme_server_test)
+* [`account_email`](#-win_acme--account_email)
 * [`client_name`](#-win_acme--client_name)
 * [`proxy_url`](#-win_acme--proxy_url)
+* [`version_check`](#-win_acme--version_check)
+* [`renewal_days`](#-win_acme--renewal_days)
+* [`manage_scheduled_task`](#-win_acme--manage_scheduled_task)
+* [`scheduled_task_name`](#-win_acme--scheduled_task_name)
+* [`scheduled_task_time`](#-win_acme--scheduled_task_time)
 * [`manage_install`](#-win_acme--manage_install)
 * [`manage_config`](#-win_acme--manage_config)
 
@@ -85,8 +112,13 @@ The following parameters are available in the `win_acme` class:
 Data type: `Enum['present', 'absent']`
 
 Whether win-acme should be installed (`present`) or removed
-(`absent`). When `absent`, the install directory (including
-`settings.json` managed by this module) is removed recursively.
+(`absent`). When `absent`, the scheduled task managed by this
+module is removed first (unless $manage_scheduled_task is
+`false`) and then the install directory — including the managed
+`settings.json` and the cached release ZIP — is removed
+recursively. win-acme state outside the install directory
+(`%programdata%\<client_name>\<server>` renewal/account store)
+is deliberately left untouched.
 
 Default value: `'present'`
 
@@ -98,6 +130,9 @@ Full win-acme build version to install, including the upstream
 build number, for example `2.4.1.2444`. Must be a version with a
 known download URL and checksum (see `win_acme::releases` in
 `data/common.yaml`), unless $download_url and $checksum are given.
+Changing the version (in either direction) re-extracts the new
+release over the existing installation; `settings.json` and the
+win-acme state directory are preserved.
 
 Default value: `'2.4.1.2444'`
 
@@ -115,27 +150,33 @@ Data type: `Stdlib::Windowspath`
 
 Directory win-acme is installed into. The upstream recommendation
 is a non-temporary directory below `%programfiles%`; the scheduled
-renewal task created by win-acme itself runs `wacs.exe` from here.
+renewal task runs `wacs.exe` from here. The verified release ZIP
+is cached in `<install_dir>\.cache\win-acme.zip` (its checksum
+drives idempotent installs/upgrades) and a `.win-acme-installed`
+marker records version, architecture, source URL and SHA-256.
 
 Default value: `'C:\Program Files\win-acme'`
 
 ##### <a name="-win_acme--download_url"></a>`download_url`
 
-Data type: `Optional[String[1]]`
+Data type: `Optional[Win_acme::DownloadUrl]`
 
 Optional override for the release asset URL, for example for an
-internal artifact mirror. When set, $checksum must also be set.
-Takes precedence over the URL from the `win_acme::releases` table.
+internal artifact mirror. Must be an `https://` (or trusted
+`puppet://`) URL and requires $checksum — the checksum of a known
+release is never silently reused for a custom URL. Takes
+precedence over the URL from the `win_acme::releases` table.
 
 Default value: `undef`
 
 ##### <a name="-win_acme--checksum"></a>`checksum`
 
-Data type: `Optional[String[1]]`
+Data type: `Optional[Win_acme::Checksum]`
 
 Optional SHA-256 checksum (64 hex characters) of the release asset.
 Required when $download_url is set or when $version/$arch is not in
 the `win_acme::releases` table. Takes precedence over the table.
+Case-insensitive; it is normalized to lowercase before use.
 
 Default value: `undef`
 
@@ -144,12 +185,41 @@ Default value: `undef`
 Data type: `String[1]`
 
 Default ACMEv2 endpoint written to `settings.json` as
-`ACME.DefaultBaseUri`. Defaults to Let's Encrypt. Note that
-win-acme 2.4.x upstream defaults new installations to ZeroSSL;
-this module deliberately keeps Let's Encrypt as the explicit
-default (see docs/adr/0004-install-source.md).
+`Acme.DefaultBaseUri`. Accepts the presets `letsencrypt`
+(production, the default), `letsencrypt-staging` and `zerossl`,
+or any explicit `https://` ACMEv2 directory URL. Note that
+win-acme 2.4.x upstream defaults new interactive installations
+to ZeroSSL; this module deliberately keeps Let's Encrypt as the
+explicit default (see docs/adr/0004-install-source.md).
 
 Default value: `'https://acme-v02.api.letsencrypt.org/'`
+
+##### <a name="-win_acme--acme_server_test"></a>`acme_server_test`
+
+Data type: `Optional[String[1]]`
+
+ACMEv2 endpoint written as `Acme.DefaultBaseUriTest` (used by
+win-acme `--test` runs). When `undef` (the default) it is derived
+from $acme_server: Let's Encrypt production pairs with staging
+and vice versa; other servers get `null` (win-acme's upstream
+default). Set explicitly to override the derivation.
+
+Default value: `undef`
+
+##### <a name="-win_acme--account_email"></a>`account_email`
+
+Data type: `Optional[Win_acme::Email]`
+
+Contact email address for ACME operations. Written to
+`settings.json` as the win-acme notification receiver
+(`Notification.Email.ReceiverAddresses`). win-acme stores the
+*account* registration email per ACME account in its own state
+under `%programdata%`; it is created by `wacs.exe` on first
+(unattended) registration — this module never fabricates account
+state. Use the same address here so notification mail and the
+future account registration use one documented contact.
+
+Default value: `undef`
 
 ##### <a name="-win_acme--client_name"></a>`client_name`
 
@@ -173,13 +243,69 @@ Proxy URL written to `settings.json` as `Proxy.Url`. When `undef`
 
 Default value: `undef`
 
+##### <a name="-win_acme--version_check"></a>`version_check`
+
+Data type: `Boolean`
+
+Whether win-acme checks for new client versions
+(`Client.VersionCheck` in `settings.json`). Upstream default is
+`false` (no outbound version check); upgrades are driven by
+Puppet through $version instead.
+
+Default value: `false`
+
+##### <a name="-win_acme--renewal_days"></a>`renewal_days`
+
+Data type: `Integer[1, 365]`
+
+Number of days before expiry at which win-acme considers a
+certificate due for renewal (`ScheduledTask.RenewalDays`).
+Upstream default is 55; changing it only affects when
+`wacs.exe --renew` picks a renewal up, not the daily task trigger.
+
+Default value: `55`
+
+##### <a name="-win_acme--manage_scheduled_task"></a>`manage_scheduled_task`
+
+Data type: `Boolean`
+
+Whether to manage the scheduled task that runs
+`<install_dir>\wacs.exe --renew` daily. The task is removed before
+the install directory when $ensure is `absent`. Set to `false`
+when a task is managed elsewhere (or by win-acme itself); it is
+then left completely untouched, including on uninstall.
+
+Default value: `true`
+
+##### <a name="-win_acme--scheduled_task_name"></a>`scheduled_task_name`
+
+Data type: `Optional[String[1]]`
+
+Name of the managed scheduled task. When `undef` (the default)
+the name is `<client_name> renewal` — the same convention
+win-acme itself uses — so with defaults the task is
+`win-acme renewal`.
+
+Default value: `undef`
+
+##### <a name="-win_acme--scheduled_task_time"></a>`scheduled_task_time`
+
+Data type: `Pattern['\A([01]\d|2[0-3]):[0-5]\d\z']`
+
+Daily start time (24-hour `HH:MM`) of the renewal scheduled task.
+Upstream win-acme staggers its own task with a random delay; this
+module schedules at a fixed time for auditability with Puppet.
+
+Default value: `'09:00'`
+
 ##### <a name="-win_acme--manage_install"></a>`manage_install`
 
 Data type: `Boolean`
 
 Whether to manage the win-acme installation (download and
 extraction of the release asset). Set to `false` when the client
-is installed outside Puppet, for example for tests.
+is installed outside Puppet, for example for tests. The scheduled
+task and `settings.json` can still be managed.
 
 Default value: `true`
 
@@ -187,7 +313,10 @@ Default value: `true`
 
 Data type: `Boolean`
 
-Whether to manage `settings.json` in $install_dir.
+Whether to manage `settings.json` in $install_dir. Set to `false`
+to leave an existing (possibly hand-maintained) `settings.json`
+completely untouched; upgrades still replace program files from
+the release ZIP, which contains no `settings.json`.
 
 Default value: `true`
 
@@ -350,6 +479,34 @@ Matches the architecture suffixes used by upstream win-acme release assets:
 win-acme.v<version>.<arch>.pluggable.zip
 
 Alias of `Enum['x64', 'x86', 'arm64']`
+
+### <a name="Win_acme--Checksum"></a>`Win_acme::Checksum`
+
+SHA-256 checksum (hexadecimal) of a win-acme release asset.
+The archive resource verifies the downloaded ZIP against this digest
+before extraction; anything that is not exactly 64 hex characters is
+rejected at catalog compilation time.
+
+Alias of `Pattern['\A[0-9a-fA-F]{64}\z']`
+
+### <a name="Win_acme--DownloadUrl"></a>`Win_acme::DownloadUrl`
+
+Download URL for a win-acme release asset.
+Only TLS-protected transports are accepted: `https://` for artifact
+mirrors (and the official GitHub releases), or `puppet://` for assets
+served by the Puppet master/file server. Plain `http://` and `ftp://`
+sources are rejected so a downgraded transport cannot silently replace
+the checksum-verified upstream package.
+
+Alias of `Pattern['\A(https|puppet)://\S+\z']`
+
+### <a name="Win_acme--Email"></a>`Win_acme::Email`
+
+Email address accepted for win-acme contact/notification settings.
+Deliberately a pragmatic shape check (local@domain.tld), not a full
+RFC 5322 validation.
+
+Alias of `Pattern['\A[^@\s]+@[^@\s]+\.[^@\s]+\z']`
 
 ### <a name="Win_acme--Source"></a>`Win_acme::Source`
 

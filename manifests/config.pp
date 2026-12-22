@@ -5,21 +5,31 @@
 # Renders `settings.json` from the EPP template in
 # templates/settings.json.epp. Only the settings exposed as
 # parameters of the top-level `win_acme` class are managed; all other
-# win-acme settings keep their upstream defaults. This class is
+# win-acme settings keep their upstream defaults. All string values
+# are JSON-encoded in Puppet code (`to_json`) so quotes or backslashes
+# in parameter values cannot break the rendered JSON. This class is
 # private: configure the module through the top-level `win_acme` class.
 #
 class win_acme::config {
   assert_private()
 
   $settings_file = "${win_acme::install_dir}\\settings.json"
-  $proxy_url_json = to_json(pick($win_acme::proxy_url, '[System]'))
+  $notification_receivers = if $win_acme::account_email {
+    [$win_acme::account_email]
+  } else {
+    []
+  }
 
   file { $settings_file:
     ensure  => file,
     content => epp('win_acme/settings.json.epp', {
-      'client_name'    => $win_acme::client_name,
-      'acme_server'    => $win_acme::acme_server,
-      'proxy_url_json' => $proxy_url_json,
+      'client_name_json'            => to_json($win_acme::client_name),
+      'acme_server_json'            => to_json($win_acme::acme_server_url),
+      'acme_server_test_json'       => to_json($win_acme::acme_server_test_url),
+      'proxy_url_json'              => to_json(pick($win_acme::proxy_url, '[System]')),
+      'version_check'               => $win_acme::version_check,
+      'renewal_days'                => $win_acme::renewal_days,
+      'notification_receivers_json' => to_json($notification_receivers),
     }),
   }
 }

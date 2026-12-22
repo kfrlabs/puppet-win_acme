@@ -3,12 +3,19 @@
 # @description
 #   Installs and configures win-acme (wacs), a Windows ACMEv2 client
 #   for Let's Encrypt and other ACMEv2 services, on supported Windows
-#   Server versions.
+#   Server versions (2016-2025).
 #
-#   This initial release installs the client and manages its
-#   `settings.json` configuration file. Certificate and renewal
-#   management (`win_acme::certificate`) is designed but not yet
-#   implemented; see docs/adr/0006-certificate-resource-design.md.
+#   The class installs a pinned, checksum-verified win-acme release
+#   ZIP into $install_dir, manages `settings.json` (ACME server,
+#   account/notification email, proxy and global defaults), and
+#   manages the `wacs.exe --renew` scheduled task win-acme needs for
+#   unattended renewals. Installation and upgrades are idempotent:
+#   the release ZIP is retained in `<install_dir>\.cache` and its
+#   SHA-256 checksum is the upgrade trigger (see
+#   docs/adr/0010-install-idempotence-upgrade-scheduled-task.md).
+#   Certificate and renewal management (`win_acme::certificate`) is
+#   designed but not yet implemented; see
+#   docs/adr/0006-certificate-resource-design.md.
 #
 # @example Declaring the class with defaults
 #   include win_acme
@@ -17,7 +24,13 @@
 #   class { 'win_acme':
 #     version     => '2.4.1.2444',
 #     arch        => 'x64',
-#     acme_server => 'https://acme-v02.api.letsencrypt.org/',
+#     acme_server => 'letsencrypt',
+#   }
+#
+# @example Using the Let's Encrypt staging server (testing)
+#   class { 'win_acme':
+#     acme_server   => 'letsencrypt-staging',
+#     account_email => 'acme-admin@example.com',
 #   }
 #
 # @example Installing from an internal mirror
@@ -26,35 +39,71 @@
 #     checksum     => '2faa095ea5264191a219b6935d56e59e2ef6153ab651d919e009ecfe72371630',
 #   }
 #
+# @example Removing win-acme (install directory and scheduled task)
+#   class { 'win_acme':
+#     ensure => 'absent',
+#   }
+#
 # @param ensure
 #   Whether win-acme should be installed (`present`) or removed
-#   (`absent`). When `absent`, the install directory (including
-#   `settings.json` managed by this module) is removed recursively.
+#   (`absent`). When `absent`, the scheduled task managed by this
+#   module is removed first (unless $manage_scheduled_task is
+#   `false`) and then the install directory — including the managed
+#   `settings.json` and the cached release ZIP — is removed
+#   recursively. win-acme state outside the install directory
+#   (`%programdata%\<client_name>\<server>` renewal/account store)
+#   is deliberately left untouched.
 # @param version
 #   Full win-acme build version to install, including the upstream
 #   build number, for example `2.4.1.2444`. Must be a version with a
 #   known download URL and checksum (see `win_acme::releases` in
 #   `data/common.yaml`), unless $download_url and $checksum are given.
+#   Changing the version (in either direction) re-extracts the new
+#   release over the existing installation; `settings.json` and the
+#   win-acme state directory are preserved.
 # @param arch
 #   CPU architecture of the win-acme release asset to install.
 # @param install_dir
 #   Directory win-acme is installed into. The upstream recommendation
 #   is a non-temporary directory below `%programfiles%`; the scheduled
-#   renewal task created by win-acme itself runs `wacs.exe` from here.
+#   renewal task runs `wacs.exe` from here. The verified release ZIP
+#   is cached in `<install_dir>\.cache\win-acme.zip` (its checksum
+#   drives idempotent installs/upgrades) and a `.win-acme-installed`
+#   marker records version, architecture, source URL and SHA-256.
 # @param download_url
 #   Optional override for the release asset URL, for example for an
-#   internal artifact mirror. When set, $checksum must also be set.
-#   Takes precedence over the URL from the `win_acme::releases` table.
+#   internal artifact mirror. Must be an `https://` (or trusted
+#   `puppet://`) URL and requires $checksum — the checksum of a known
+#   release is never silently reused for a custom URL. Takes
+#   precedence over the URL from the `win_acme::releases` table.
 # @param checksum
 #   Optional SHA-256 checksum (64 hex characters) of the release asset.
 #   Required when $download_url is set or when $version/$arch is not in
 #   the `win_acme::releases` table. Takes precedence over the table.
+#   Case-insensitive; it is normalized to lowercase before use.
 # @param acme_server
 #   Default ACMEv2 endpoint written to `settings.json` as
-#   `ACME.DefaultBaseUri`. Defaults to Let's Encrypt. Note that
-#   win-acme 2.4.x upstream defaults new installations to ZeroSSL;
-#   this module deliberately keeps Let's Encrypt as the explicit
-#   default (see docs/adr/0004-install-source.md).
+#   `Acme.DefaultBaseUri`. Accepts the presets `letsencrypt`
+#   (production, the default), `letsencrypt-staging` and `zerossl`,
+#   or any explicit `https://` ACMEv2 directory URL. Note that
+#   win-acme 2.4.x upstream defaults new interactive installations
+#   to ZeroSSL; this module deliberately keeps Let's Encrypt as the
+#   explicit default (see docs/adr/0004-install-source.md).
+# @param acme_server_test
+#   ACMEv2 endpoint written as `Acme.DefaultBaseUriTest` (used by
+#   win-acme `--test` runs). When `undef` (the default) it is derived
+#   from $acme_server: Let's Encrypt production pairs with staging
+#   and vice versa; other servers get `null` (win-acme's upstream
+#   default). Set explicitly to override the derivation.
+# @param account_email
+#   Contact email address for ACME operations. Written to
+#   `settings.json` as the win-acme notification receiver
+#   (`Notification.Email.ReceiverAddresses`). win-acme stores the
+#   *account* registration email per ACME account in its own state
+#   under `%programdata%`; it is created by `wacs.exe` on first
+#   (unattended) registration — this module never fabricates account
+#   state. Use the same address here so notification mail and the
+#   future account registration use one documented contact.
 # @param client_name
 #   win-acme client name written to `settings.json` as
 #   `Client.ClientName`. It is part of the default configuration path
@@ -65,23 +114,59 @@
 #   Proxy URL written to `settings.json` as `Proxy.Url`. When `undef`
 #   (the default) the template renders the win-acme default
 #   `[System]`, i.e. the system proxy configuration is used.
+# @param version_check
+#   Whether win-acme checks for new client versions
+#   (`Client.VersionCheck` in `settings.json`). Upstream default is
+#   `false` (no outbound version check); upgrades are driven by
+#   Puppet through $version instead.
+# @param renewal_days
+#   Number of days before expiry at which win-acme considers a
+#   certificate due for renewal (`ScheduledTask.RenewalDays`).
+#   Upstream default is 55; changing it only affects when
+#   `wacs.exe --renew` picks a renewal up, not the daily task trigger.
+# @param manage_scheduled_task
+#   Whether to manage the scheduled task that runs
+#   `<install_dir>\wacs.exe --renew` daily. The task is removed before
+#   the install directory when $ensure is `absent`. Set to `false`
+#   when a task is managed elsewhere (or by win-acme itself); it is
+#   then left completely untouched, including on uninstall.
+# @param scheduled_task_name
+#   Name of the managed scheduled task. When `undef` (the default)
+#   the name is `<client_name> renewal` — the same convention
+#   win-acme itself uses — so with defaults the task is
+#   `win-acme renewal`.
+# @param scheduled_task_time
+#   Daily start time (24-hour `HH:MM`) of the renewal scheduled task.
+#   Upstream win-acme staggers its own task with a random delay; this
+#   module schedules at a fixed time for auditability with Puppet.
 # @param manage_install
 #   Whether to manage the win-acme installation (download and
 #   extraction of the release asset). Set to `false` when the client
-#   is installed outside Puppet, for example for tests.
+#   is installed outside Puppet, for example for tests. The scheduled
+#   task and `settings.json` can still be managed.
 # @param manage_config
-#   Whether to manage `settings.json` in $install_dir.
+#   Whether to manage `settings.json` in $install_dir. Set to `false`
+#   to leave an existing (possibly hand-maintained) `settings.json`
+#   completely untouched; upgrades still replace program files from
+#   the release ZIP, which contains no `settings.json`.
 #
 class win_acme (
   Enum['present', 'absent'] $ensure = 'present',
   Win_acme::Version $version = '2.4.1.2444',
   Win_acme::Arch $arch = 'x64',
   Stdlib::Windowspath $install_dir = 'C:\Program Files\win-acme',
-  Optional[String[1]] $download_url = undef,
-  Optional[String[1]] $checksum = undef,
+  Optional[Win_acme::DownloadUrl] $download_url = undef,
+  Optional[Win_acme::Checksum] $checksum = undef,
   String[1] $acme_server = 'https://acme-v02.api.letsencrypt.org/',
+  Optional[String[1]] $acme_server_test = undef,
+  Optional[Win_acme::Email] $account_email = undef,
   String[1] $client_name = 'win-acme',
   Optional[String[1]] $proxy_url = undef,
+  Boolean $version_check = false,
+  Integer[1, 365] $renewal_days = 55,
+  Boolean $manage_scheduled_task = true,
+  Optional[String[1]] $scheduled_task_name = undef,
+  Pattern['\A([01]\d|2[0-3]):[0-5]\d\z'] $scheduled_task_time = '09:00',
   Boolean $manage_install = true,
   Boolean $manage_config = true,
 ) {
@@ -89,13 +174,40 @@ class win_acme (
     fail("win_acme only supports Windows (got os.family=${facts['os']['family']})")
   }
 
-  if $manage_install {
+  $acme_server_url = $acme_server ? {
+    'letsencrypt'          => 'https://acme-v02.api.letsencrypt.org/',
+    'letsencrypt-staging'  => 'https://acme-staging-v02.api.letsencrypt.org/',
+    'zerossl'              => 'https://acme.zerossl.com/v2/DV90/',
+    default                => $acme_server,
+  }
+
+  if $acme_server_url !~ /^https:\/\// {
+    fail("win_acme: \$acme_server must be 'letsencrypt', 'letsencrypt-staging', 'zerossl' or an https:// ACMEv2 URL (got '${acme_server}')")
+  }
+
+  $acme_server_test_url = if $acme_server_test {
+    $acme_server_test
+  } elsif $acme_server_url == 'https://acme-v02.api.letsencrypt.org/' {
+    'https://acme-staging-v02.api.letsencrypt.org/'
+  } elsif $acme_server_url == 'https://acme-staging-v02.api.letsencrypt.org/' {
+    'https://acme-v02.api.letsencrypt.org/'
+  } else {
+    undef
+  }
+
+  if $acme_server_test_url and $acme_server_test_url !~ /^https:\/\// {
+    fail("win_acme: \$acme_server_test must be an https:// ACMEv2 URL (got '${acme_server_test}')")
+  }
+
+  $install_included = $manage_install or $manage_scheduled_task or $ensure == 'absent'
+
+  if $install_included {
     contain win_acme::install # lint:ignore:relative_classname_inclusion
   }
 
   if $manage_config and $ensure == 'present' {
     contain win_acme::config # lint:ignore:relative_classname_inclusion
-    if $manage_install {
+    if $install_included {
       Class['win_acme::install'] -> Class['win_acme::config']
     }
   }
