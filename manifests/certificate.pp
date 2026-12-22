@@ -131,6 +131,24 @@
 #     source => 'manual',
 #   }
 #
+# @example Deploying every renewal to IIS and Exchange
+#   win_acme::certificate { 'mail.example.com':
+#     source      => 'manual',
+#     hosts       => ['mail.example.com'],
+#     deployments => ['iis/web', 'exchange/mail'],
+#   }
+#
+#   win_acme::deployment::iis { 'web':
+#     certificate_friendly_name => 'mail.example.com',
+#     site_name                 => 'Default Web Site',
+#     host_header               => 'mail.example.com',
+#   }
+#
+#   win_acme::deployment::exchange { 'mail':
+#     certificate_friendly_name => 'mail.example.com',
+#     services                  => ['IIS', 'SMTP'],
+#   }
+#
 # @param source
 #   Source plugin selecting the hosts the certificate is requested
 #   for: `iis` (IIS site bindings), `manual` (explicit host names)
@@ -283,6 +301,32 @@
 # @param script_parameters
 #   Parameters for $script (`--scriptparameters`). Never put
 #   secrets in this string; let the script load them on the node.
+# @param deployments
+#   Certificate deployments (`win_acme::deployment::*`
+#   instances, referenced as `<type>/<title>`) to run whenever
+#   this certificate is (re)issued - including by the daily
+#   scheduled `wacs.exe --renew` task, which Puppet cannot
+#   observe: win-acme's `script` installation plugin then
+#   invokes the deployment engine with the exact new
+#   thumbprint (`{CertThumbprint}`). Requires a store plugin
+#   with the private key (`certificatestore` or `userstore`)
+#   and is mutually exclusive with the legacy `script`
+#   installation (win-acme runs a single script; express
+#   custom scripts as `win_acme::deployment::script`
+#   instead). See docs/deployment.md.
+# @param pre_renewal_script
+#   Node-local script run by the certificate helper before
+#   `wacs.exe` is invoked - i.e. before Puppet-driven
+#   creation/renewal only. The daily scheduled renewal cannot
+#   run it (win-acme has no pre-issuance hook); use a
+#   deployment's `pre_hook` for the pre-switch step that does
+#   run on every path. Placeholders `{FriendlyName}`,
+#   `{CommonName}` and `{RenewalId}` are substituted in
+#   $pre_renewal_script_parameters. A non-zero exit aborts
+#   creation. Managed outside Puppet (path only).
+# @param pre_renewal_script_parameters
+#   Parameters for $pre_renewal_script. Never put secrets in
+#   this string.
 # @param renewal_days
 #   Certificate freshness window in days used by this resource's
 #   own guard: a certificate expiring within this window is
@@ -332,6 +376,9 @@ define win_acme::certificate (
   Optional[Integer[1, 65535]] $ssl_port = undef,
   Optional[String[1]] $script = undef,
   Optional[String[1]] $script_parameters = undef,
+  Array[Win_acme::DeploymentRef] $deployments = [],
+  Optional[String[1]] $pre_renewal_script = undef,
+  Optional[String[1]] $pre_renewal_script_parameters = undef,
   Optional[Integer[0, 365]] $renewal_days = undef,
   Integer[1] $exec_timeout = 1200,
 ) {
@@ -477,6 +524,18 @@ define win_acme::certificate (
       fail("win_acme::certificate[${title}]: \$installation_site_id/\$ssl_port are only used with the 'iis' installation plugin (\$installations is [${installations.join(', ')}]).")
     }
 
+    if !$deployments.empty {
+      if !('certificatestore' in $stores) and !('userstore' in $stores) {
+        fail("win_acme::certificate[${title}]: \$deployments need the certificate (with private key) in a Windows store so the deployment engine can resolve it by thumbprint; add 'certificatestore' or 'userstore' to \$stores.")
+      }
+      if 'script' in $installations or $script {
+        fail("win_acme::certificate[${title}]: \$deployments and the 'script' installation plugin are mutually exclusive: win-acme runs a single installation script, which \$deployments reserve for the deployment engine. Express custom deployment scripts as win_acme::deployment::script and reference them like 'script/<title>' instead (see docs/deployment.md).")
+      }
+    }
+    if $pre_renewal_script_parameters and !$pre_renewal_script {
+      fail("win_acme::certificate[${title}]: \$pre_renewal_script_parameters is set but \$pre_renewal_script is not; the parameters would never be used.")
+    }
+
     if 'pfxfile' in $stores and !$pfx_path {
       fail("win_acme::certificate[${title}]: \$pfx_path is required when 'pfxfile' is in \$stores.")
     }
@@ -518,6 +577,10 @@ define win_acme::certificate (
     contain win_acme::plugins # lint:ignore:relative_classname_inclusion
   }
 
+  if !$deployments.empty {
+    contain win_acme::deployments # lint:ignore:relative_classname_inclusion
+  }
+
   $provider_manifest_path = if $dns_provider {
     "${win_acme::plugins::plugins_dir}\\${dns_provider_type}\\${sanitized_dns_provider_title}.json"
   } else { undef }
@@ -546,6 +609,30 @@ define win_acme::certificate (
   $provider_order = $provider_manifest_path ? {
     undef   => [],
     default => [File[$provider_manifest_path]],
+  }
+
+  # Deployment references ('<type>/<title>'): the deployment
+  # instance sanitizes its title the same way when deriving
+  # its manifest path, so both sides agree. Referencing each
+  # manifest File[] below fails compilation when a deployment
+  # instance was never declared, and orders the create exec
+  # after the manifests (and thus after their secret files).
+  $deployment_refs = $deployments.map |$deployment_ref| {
+    $deployment_parts = split($deployment_ref, '/')
+    $sanitized_deployment_title = regsubst(downcase($deployment_parts[1]), '[^a-z0-9._-]', '_', 'G')
+    $ref = {
+      'type'           => $deployment_parts[0],
+      'title'          => $deployment_parts[1],
+      'manifest_path'  => "${win_acme::certificates::support_dir}\\deployments\\${deployment_parts[0]}\\${sanitized_deployment_title}.json",
+    }
+    $ref
+  }
+  $deployment_manifest_paths = $deployment_refs.map |$deployment_ref| { $deployment_ref['manifest_path'] }
+  $deployment_order = $deployment_manifest_paths.map |$manifest_path| { File[$manifest_path] }
+  $deployment_set_path = if $deployments.empty {
+    undef
+  } else {
+    "${win_acme::deployments::deployments_set_dir}\\${sanitized_title}.json"
   }
 
   if $ensure == 'present' {
@@ -597,6 +684,11 @@ define win_acme::certificate (
           'manifest_path'  => $provider_manifest_path,
         }
       } else { undef },
+      'deployments'           => $deployment_refs,
+      'deployment_set_path'   => $deployment_set_path,
+      'deployment_engine_path' => if $deployments.empty { undef } else { $win_acme::deployments::wrapper_path },
+      'pre_renewal_script'    => $pre_renewal_script,
+      'pre_renewal_script_parameters' => $pre_renewal_script_parameters,
     }
 
     file { $state_file:
@@ -620,12 +712,29 @@ define win_acme::certificate (
       require => Class['win_acme::certificates'],
     }
 
+    # Per-certificate deployment set: win-acme's script
+    # installation plugin invokes the deployment engine with
+    # this file after every (scheduled) renewal. Secret-free:
+    # it lists only manifest paths; the manifests and their
+    # secret files are owned by the deployment instances.
+    if !$deployments.empty {
+      file { $deployment_set_path:
+        ensure  => file,
+        content => to_json({
+          'friendly_name' => $title,
+          'common_name'   => $effective_common_name,
+          'manifests'     => $deployment_manifest_paths,
+        }),
+        require => Class['win_acme::deployments'],
+      }
+    }
+
     exec { "win_acme::certificate ${title} create":
       command   => "${powershell_prefix} -Mode Create -ConfigPath \"${state_file}\"",
       unless    => "${powershell_prefix} -Mode Test -ConfigPath \"${state_file}\"",
       timeout   => $exec_timeout,
       logoutput => true,
-      require   => $install_order + $provider_order + [File[$state_file], File[$pfx_secret_path], File[$pem_secret_path], Class['win_acme::certificates']],
+      require   => $install_order + $provider_order + $deployment_order + [File[$state_file], File[$pfx_secret_path], File[$pem_secret_path], Class['win_acme::certificates']] + ($deployments.empty ? { true => [], default => [File[$deployment_set_path]] }),
     }
   } else {
     $cancel_parts = [
@@ -673,6 +782,13 @@ define win_acme::certificate (
     file { $pem_secret_path:
       ensure  => absent,
       require => Exec["win_acme::certificate ${title} cancel"],
+    }
+
+    if !$deployments.empty {
+      file { $deployment_set_path:
+        ensure  => absent,
+        require => Exec["win_acme::certificate ${title} cancel"],
+      }
     }
   }
 }

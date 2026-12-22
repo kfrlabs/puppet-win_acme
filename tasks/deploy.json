@@ -1,0 +1,28 @@
+{
+  "description": "Run the win-acme certificate deployment engine (win-acme-deploy.ps1) once: Test (change detection only), Apply (deploy one manifest when changed), or DeploySet (deploy a whole per-certificate set, as win-acme renewals do).",
+  "input_method": "powershell",
+  "parameters": {
+    "enginepath": {
+      "description": "Path to win-acme-deploy.ps1 deployed by Puppet.",
+      "type": "String",
+      "default": "C:\\Program Files\\win-acme\\.puppet\\win-acme-deploy.ps1"
+    },
+    "manifestpath": {
+      "description": "Deployment manifest JSON (required unless Mode=DeploySet).",
+      "type": "Optional[String[1]]"
+    },
+    "setpath": {
+      "description": "Per-certificate deployment set JSON - required with Mode=DeploySet.",
+      "type": "Optional[String[1]]"
+    },
+    "thumbprint": {
+      "description": "Optional explicit certificate thumbprint to deploy (as substituted by win-acme renewals).",
+      "type": "Optional[String[1]]"
+    },
+    "mode": {
+      "description": "Engine mode: Test, Apply or DeploySet.",
+      "type": "Enum[Test, Apply, DeploySet]",
+      "default": "Apply"
+    }
+  }
+}

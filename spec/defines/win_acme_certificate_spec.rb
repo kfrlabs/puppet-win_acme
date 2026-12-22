@@ -112,6 +112,11 @@ describe 'win_acme::certificate' do
         'wacs_exe' => 'C:\\Program Files\\win-acme\\wacs.exe',
         'secrets_json_path' => 'C:\\Program Files\\win-acme\\.puppet\\secrets\\win-acme-secrets.json',
         'dns_provider' => nil,
+        'deployments' => [],
+        'deployment_set_path' => nil,
+        'deployment_engine_path' => nil,
+        'pre_renewal_script' => nil,
+        'pre_renewal_script_parameters' => nil,
       )
     }
 
@@ -771,5 +776,154 @@ describe 'win_acme::certificate' do
     end
 
     it { is_expected.to compile.and_raise_error(%r{Win_acme::DnsProvider}) }
+  end
+
+  context 'with deployments and a deployment instance' do
+    let(:pre_condition) do
+      <<-PUPPET
+      include win_acme
+      win_acme::deployment::iis { 'web':
+        certificate_friendly_name => 'example.com',
+        site_name                 => 'Default Web Site',
+        host_header               => 'example.com',
+      }
+      win_acme::deployment { 'files':
+        certificate_friendly_name => 'example.com',
+        pfx_path                  => 'C:\\\\certificates\\\\pfx',
+      }
+      PUPPET
+    end
+    let(:params) do
+      {
+        source: 'manual',
+        hosts: ['example.com'],
+        deployments: ['iis/web', 'generic/files'],
+      }
+    end
+
+    it { is_expected.to compile.with_all_deps }
+    it { is_expected.to contain_class('win_acme::deployments') }
+
+    it 'records deployment references and the set/engine paths in the desired state' do
+      state = desired_state
+      expect(state['deployments']).to eq(
+        [
+          {
+            'type' => 'iis',
+            'title' => 'web',
+            'manifest_path' => 'C:\\Program Files\\win-acme\\.puppet\\deployments\\iis\\web.json',
+          },
+          {
+            'type' => 'generic',
+            'title' => 'files',
+            'manifest_path' => 'C:\\Program Files\\win-acme\\.puppet\\deployments\\generic\\files.json',
+          },
+        ],
+      )
+      expect(state['deployment_set_path']).to eq('C:\\Program Files\\win-acme\\.puppet\\deployments\\sets\\example.com.json')
+      expect(state['deployment_engine_path']).to eq('C:\\Program Files\\win-acme\\.puppet\\win-acme-deploy.ps1')
+    end
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\.puppet\\deployments\\sets\\example.com.json').with('ensure' => 'file')
+      set_content = JSON.parse(catalogue.resource('file', 'C:\\Program Files\\win-acme\\.puppet\\deployments\\sets\\example.com.json')[:content])
+      expect(set_content['friendly_name']).to eq('example.com')
+      expect(set_content['manifests']).to eq(
+        [
+          'C:\\Program Files\\win-acme\\.puppet\\deployments\\iis\\web.json',
+          'C:\\Program Files\\win-acme\\.puppet\\deployments\\generic\\files.json',
+        ],
+      )
+    }
+
+    it 'orders the create exec after the deployment manifests and the set file' do
+      is_expected.to contain_exec(create_exec).that_requires('File[C:\\Program Files\\win-acme\\.puppet\\deployments\\iis\\web.json]')
+      is_expected.to contain_exec(create_exec).that_requires('File[C:\\Program Files\\win-acme\\.puppet\\deployments\\sets\\example.com.json]')
+    end
+  end
+
+  context 'with deployments but no store plugin for the private key' do
+    let(:params) do
+      {
+        source: 'manual',
+        hosts: ['example.com'],
+        stores: ['pfxfile'],
+        pfx_path: 'C:\\certificates\\pfx',
+        deployments: ['iis/web'],
+        installations: [],
+      }
+    end
+
+    it { is_expected.to compile.and_raise_error(%r{need the certificate \(with private key\) in a Windows store}) }
+  end
+
+  context 'with deployments and the legacy script installation' do
+    let(:params) do
+      {
+        source: 'manual',
+        hosts: ['example.com'],
+        deployments: ['iis/web'],
+        installations: ['script'],
+        script: 'C:\\win-acme\\deploy.ps1',
+      }
+    end
+
+    it { is_expected.to compile.and_raise_error(%r{mutually exclusive.*single installation script}) }
+  end
+
+  context 'with a deployment referencing an undeclared instance' do
+    let(:params) do
+      {
+        source: 'manual',
+        hosts: ['example.com'],
+        deployments: ['iis/web'],
+      }
+    end
+
+    it { is_expected.to compile.and_raise_error(%r{Could not find resource 'File\[.*iis\\web\.json\]'}) }
+  end
+
+  context 'with a malformed deployment reference' do
+    let(:params) do
+      {
+        source: 'manual',
+        hosts: ['example.com'],
+        deployments: ['web'],
+      }
+    end
+
+    it { is_expected.to compile.and_raise_error(%r{Win_acme::DeploymentRef}) }
+  end
+
+  context 'with a pre-renewal script' do
+    let(:params) do
+      {
+        source: 'manual',
+        hosts: ['example.com'],
+        installations: [],
+        pre_renewal_script: 'C:\\win-acme\\pre.ps1',
+        pre_renewal_script_parameters: '-Action Drain {FriendlyName}',
+      }
+    end
+
+    it { is_expected.to compile.with_all_deps }
+
+    it 'records the pre-renewal hook in the desired state' do
+      state = desired_state
+      expect(state['pre_renewal_script']).to eq('C:\\win-acme\\pre.ps1')
+      expect(state['pre_renewal_script_parameters']).to eq('-Action Drain {FriendlyName}')
+    end
+  end
+
+  context 'with pre-renewal parameters but no script' do
+    let(:params) do
+      {
+        source: 'manual',
+        hosts: ['example.com'],
+        pre_renewal_script_parameters: '-Action Drain',
+      }
+    end
+
+    it { is_expected.to compile.and_raise_error(%r{\$pre_renewal_script_parameters is set but \$pre_renewal_script is not}) }
   end
 end

@@ -116,6 +116,101 @@ function Get-ProviderSecretFiles {
     return $files
 }
 
+function Get-DeploymentSecretFiles {
+    param($Manifest)
+    $files = @()
+    if (-not $Manifest) { return $files }
+    $exports = Get-Prop $Manifest 'exports'
+    if ($exports) {
+        foreach ($kind in @('pfx', 'pem')) {
+            $passwordFile = Get-Prop (Get-Prop $exports $kind) 'password_file'
+            if ($passwordFile) { $files += $passwordFile }
+        }
+    }
+    $scriptTarget = Get-Prop $Manifest 'script_target'
+    if ($scriptTarget) {
+        $credentialFiles = Get-Prop $scriptTarget 'credential_files'
+        if ($credentialFiles) {
+            foreach ($prop in $credentialFiles.PSObject.Properties) {
+                if ($prop.Value) { $files += [string]$prop.Value }
+            }
+        }
+    }
+    return $files
+}
+
+function Split-ArgumentString {
+    param([string]$Arguments)
+    $result = @()
+    if (-not $Arguments) { return $result }
+    $current = ''
+    $inSingle = $false
+    $inDouble = $false
+    $hasContent = $false
+    foreach ($ch in $Arguments.ToCharArray()) {
+        if ($ch -eq "'" -and -not $inDouble) {
+            $inSingle = -not $inSingle
+            $hasContent = $true
+        }
+        elseif ($ch -eq '"' -and -not $inSingle) {
+            $inDouble = -not $inDouble
+            $hasContent = $true
+        }
+        elseif ([char]::IsWhiteSpace($ch) -and -not $inSingle -and -not $inDouble) {
+            if ($hasContent) {
+                $result += $current
+                $current = ''
+                $hasContent = $false
+            }
+        }
+        else {
+            $current += $ch
+            $hasContent = $true
+        }
+    }
+    if ($hasContent) { $result += $current }
+    return $result
+}
+
+function Invoke-PreRenewalScript {
+    param($Config, [string[]]$Secrets, [string]$ScriptPath)
+    if (-not (Test-Path -LiteralPath $ScriptPath)) {
+        throw "Pre-renewal script not found: $ScriptPath (managed outside Puppet)"
+    }
+    $argumentsText = [string](Get-Prop $Config 'pre_renewal_script_parameters')
+    $commonName = Get-Prop $Config 'common_name'
+    if (-not $commonName) {
+        $hosts = @(Get-Prop $Config 'hosts')
+        if ($hosts.Count -gt 0) { $commonName = $hosts[0] }
+    }
+    $argumentsText = $argumentsText.Replace('{FriendlyName}', [string](Get-Prop $Config 'friendly_name'))
+    $argumentsText = $argumentsText.Replace('{CommonName}', [string]$commonName)
+    $argumentsText = $argumentsText.Replace('{RenewalId}', [string](Get-Prop $Config 'renewal_id'))
+    $hookArgs = @(Split-ArgumentString $argumentsText)
+    Write-Output "Running pre-renewal script: $ScriptPath $argumentsText"
+    $previousPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        if ($ScriptPath -match '\.ps1$') {
+            $rawOutput = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $ScriptPath @hookArgs 2>&1
+        }
+        else {
+            $rawOutput = & $ScriptPath @hookArgs 2>&1
+        }
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousPreference
+    }
+    foreach ($line in @($rawOutput)) {
+        $text = Redact-Line ([string]$line) $Secrets
+        if ($text) { Write-Output "  pre-renewal: $text" }
+    }
+    if ($exitCode -ne 0) {
+        throw "Pre-renewal script '$ScriptPath' failed with exit code $exitCode; certificate creation aborted."
+    }
+}
+
 function Get-CombinedHash {
     param([string]$Path, $Config)
     $bytes = [System.Text.Encoding]::UTF8.GetBytes((Get-Content -LiteralPath $Path -Raw).Trim())
@@ -139,6 +234,28 @@ function Get-CombinedHash {
             $manifestBytes = [System.Text.Encoding]::UTF8.GetBytes((Get-Content -LiteralPath $providerInfo.Path -Raw).Trim())
             $hash = $sha.ComputeHash([byte[]]($hash + $manifestBytes))
             foreach ($secretPath in (Get-ProviderSecretFiles $providerInfo.Manifest)) {
+                $secretBytes = [System.Text.Encoding]::UTF8.GetBytes((Get-SecretValue $secretPath))
+                $hash = $sha.ComputeHash([byte[]]($hash + $secretBytes))
+            }
+        }
+        # Certificate deployments (docs/deployment.md): hash each
+        # deployment manifest plus the secret files it references
+        # (export passwords, script credential files), so any
+        # deployment change re-creates exactly this renewal with
+        # the updated deployment wiring - values hashed only.
+        $deploymentsProp = Get-Prop $Config 'deployments'
+        $deployments = @()
+        if ($null -ne $deploymentsProp) { $deployments = @($deploymentsProp) }
+        foreach ($deployment in $deployments) {
+            $deploymentPath = Get-Prop $deployment 'manifest_path'
+            if (-not $deploymentPath) { continue }
+            if (-not (Test-Path -LiteralPath $deploymentPath)) {
+                throw "Deployment manifest not found: $deploymentPath (declare the matching win_acme::deployment::* instance first)"
+            }
+            $deploymentBytes = [System.Text.Encoding]::UTF8.GetBytes((Get-Content -LiteralPath $deploymentPath -Raw).Trim())
+            $hash = $sha.ComputeHash([byte[]]($hash + $deploymentBytes))
+            $deploymentManifest = Get-Content -LiteralPath $deploymentPath -Raw | ConvertFrom-Json
+            foreach ($secretPath in (Get-DeploymentSecretFiles $deploymentManifest)) {
                 $secretBytes = [System.Text.Encoding]::UTF8.GetBytes((Get-SecretValue $secretPath))
                 $hash = $sha.ComputeHash([byte[]]($hash + $secretBytes))
             }
@@ -538,17 +655,36 @@ function New-WacsArguments {
         }
     }
     $installations = @(Get-Prop $Config 'installations')
-    if ($installations.Count -gt 0) { $argsList += @('--installation', ($installations -join ',')) }
-    if ($installations -contains 'iis') {
+    $deploymentsProp = Get-Prop $Config 'deployments'
+    $deployments = @()
+    if ($null -ne $deploymentsProp) { $deployments = @($deploymentsProp) }
+    # Deployments reserve win-acme's single script installation
+    # slot for the deployment engine (invoked with the exact
+    # new thumbprint after every renewal, scheduled ones
+    # included); the legacy $script path is refused at compile
+    # time in that combination.
+    $effectiveInstallations = @($installations)
+    if ($deployments.Count -gt 0 -and $effectiveInstallations -notcontains 'script') {
+        $effectiveInstallations += 'script'
+    }
+    if ($effectiveInstallations.Count -gt 0) { $argsList += @('--installation', ($effectiveInstallations -join ',')) }
+    if ($effectiveInstallations -contains 'iis') {
         $installationSiteId = Get-Prop $Config 'installation_site_id'
         if ($null -ne $installationSiteId) { $argsList += @('--installationsiteid', [string]$installationSiteId) }
         $sslPort = Get-Prop $Config 'ssl_port'
         if ($null -ne $sslPort) { $argsList += @('--sslport', [string]$sslPort) }
     }
-    if ($installations -contains 'script') {
-        $argsList += @('--script', (Get-Prop $Config 'script'))
-        $scriptParameters = Get-Prop $Config 'script_parameters'
-        if ($scriptParameters) { $argsList += @('--scriptparameters', $scriptParameters) }
+    if ($effectiveInstallations -contains 'script') {
+        if ($deployments.Count -gt 0) {
+            $argsList += @('--script', (Get-Prop $Config 'deployment_engine_path'))
+            $deploymentParameters = '-Mode DeploySet -SetPath "' + (Get-Prop $Config 'deployment_set_path') + '" -Thumbprint {CertThumbprint} -FriendlyName {CertFriendlyName}'
+            $argsList += @('--scriptparameters', $deploymentParameters)
+        }
+        else {
+            $argsList += @('--script', (Get-Prop $Config 'script'))
+            $scriptParameters = Get-Prop $Config 'script_parameters'
+            if ($scriptParameters) { $argsList += @('--scriptparameters', $scriptParameters) }
+        }
     }
     $emailaddress = Get-Prop $Config 'emailaddress'
     if ($emailaddress) { $argsList += @('--emailaddress', $emailaddress) }
@@ -580,6 +716,10 @@ switch ($Mode) {
             Update-WinAcmeVault (Get-Prop $config 'secrets_json_path') (Get-Prop $providerInfo.Manifest 'vault_secrets')
         }
         $built = New-WacsArguments $config
+        $preRenewalScript = Get-Prop $config 'pre_renewal_script'
+        if ($preRenewalScript) {
+            Invoke-PreRenewalScript $config $built.Secrets $preRenewalScript
+        }
         $result = Invoke-Wacs $built.Arguments $built.Secrets
         $result.Output | ForEach-Object { Write-Output $_ }
         if ($result.ExitCode -ne 0) {
@@ -608,6 +748,26 @@ switch ($Mode) {
                 foreach ($secretPath in (Get-ProviderSecretFiles $providerInfo.Manifest)) {
                     if (Test-Path -LiteralPath $secretPath) {
                         $secrets += (Get-Content -LiteralPath $secretPath -Raw).Trim()
+                    }
+                }
+            }
+        }
+        catch {
+            # Test-DesiredState/Get-CombinedHash below re-reads the
+            # manifest and fails the test properly; here we only
+            # need best-effort redaction material.
+        }
+        try {
+            $deploymentsProp = Get-Prop $config 'deployments'
+            $deploymentsList = if ($null -eq $deploymentsProp) { @() } else { @($deploymentsProp) }
+            foreach ($deployment in $deploymentsList) {
+                $deploymentPath = Get-Prop $deployment 'manifest_path'
+                if ($deploymentPath -and (Test-Path -LiteralPath $deploymentPath)) {
+                    $deploymentManifest = Get-Content -LiteralPath $deploymentPath -Raw | ConvertFrom-Json
+                    foreach ($secretPath in (Get-DeploymentSecretFiles $deploymentManifest)) {
+                        if (Test-Path -LiteralPath $secretPath) {
+                            $secrets += (Get-Content -LiteralPath $secretPath -Raw).Trim()
+                        }
                     }
                 }
             }

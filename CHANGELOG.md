@@ -5,6 +5,51 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-22
+
+Goal 5 milestone: generic Windows certificate deployment
+and service integrations.
+
+### Added
+
+- Generic deployment framework (`win_acme::deployment::*`,
+  ADR 0014): one defined type per kind (`generic`, `iis`,
+  `exchange`, `rds`, `ldaps`, `script`) over a shared
+  private instance implementation and the shipped
+  `win-acme-deploy.ps1` engine. Deployments copy
+  certificates (with private keys) to target stores,
+  write PFX/PEM exports (PBES2-encrypted PEM keys),
+  set/verify private-key ACLs, and run pre/post hooks -
+  only when the certificate thumbprint, configuration or
+  live target state actually changed (applied-marker hash
+  + per-target verification, same idempotence model as
+  ADR 0012/0013).
+- Service integrations: IIS HTTPS bindings via
+  ServerManager (SNI, app-pool identity key ACL, optional
+  recycle-on-change), Exchange service assignment via
+  `Enable-ExchangeCertificate`, RDS role assignment via
+  `Set-RDCertificate`, AD DS LDAPS store installation with
+  ServerAuth EKU/SAN verification, and custom-script
+  deployments for third-party applications with
+  file-based `Sensitive` credentials. Each kind fails
+  loudly when its platform cmdlets/modules are missing.
+- Renewal-triggered deployment: `win_acme::certificate`
+  `$deployments` reserves win-acme's script installation
+  slot for the engine, so scheduled `wacs.exe --renew`
+  runs redeploy with the exact new thumbprint;
+  `$pre_renewal_script` runs before Puppet-driven
+  creation. Example hook scripts are deployed under
+  `.puppet\deployments\examples\`.
+- `win_acme::deploy` Bolt task (Test/Apply/DeploySet),
+  `docs/deployment.md`, ADR 0014, six
+  `examples/deployment-*.pp` examples, rspec-puppet specs
+  for all kinds/certificate wiring/type aliases, and
+  Windows PowerShell logic tests (`run-tests.ps1` section
+  5: generic apply/no-op/drift/renewal, EC DER builder,
+  PBES2 import verification, key ACLs, IIS binding
+  persistence, Exchange/RDS fail-loud, LDAPS gating,
+  custom scripts, DeploySet, helper wiring).
+
 ## [0.4.0] - 2026-12-22
 
 Goal 4 milestone: modular DNS-01 providers and authentication.

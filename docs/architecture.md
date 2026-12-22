@@ -14,14 +14,15 @@ ADRs are the reasoning.
 | Config class (private) | `manifests/config.pp` | `settings.json` file resource |
 | Certificate type | `manifests/certificate.pp` | One resource per win-acme renewal (title = friendly name); desired-state JSON + guarded exec |
 | Certificate setup (private) | `manifests/certificates.pp`, `files/win-acme-certificate.ps1` | Deploys the PowerShell helper that builds `wacs.exe` arguments, materializes DNS credentials into win-acme's DPAPI vault, redacts secrets from output and guards idempotence |
+| Deployments | `manifests/deployment.pp`, `manifests/deployment/*.pp`, `manifests/deployments.pp`, `files/win-acme-deploy.ps1` | One defined type per kind (`generic/iis/exchange/rds/ldaps/script`) over a private instance type: secret-free manifest + Sensitive secret files + guarded engine exec; certificate references (`$deployments`) wire win-acme renewals to the engine via its script installation plugin |
 | DNS providers | `manifests/plugin/*.pp` | One defined type per provider (`win_acme::plugin::cloudflare|azure|rfc2136|ovh|script`, title = per-client account): Sensitive credential files + secret-free manifest; native plugin ZIPs via the private `win_acme::plugin::package` defined type |
 | Plugin setup (private) | `manifests/plugins.pp`, `files/dns-ovh.ps1` | Provider manifest/credential/plugin-cache directories and the shipped OVH DNS script (OVH has no native win-acme plugin) |
-| Data types | `types/*.pp` | `Arch`, `Version`, `Source`, `Validation`, `StorePlugin`, `CsrPlugin`, `Hostname`, `Checksum`, `DownloadUrl`, `Email`, `DnsProvider`, `AzureEnvironment`, `TsigAlgorithm`, `OvhEndpoint` aliases |
+| Data types | `types/*.pp` | `Arch`, `Version`, `Source`, `Validation`, `StorePlugin`, `CsrPlugin`, `Hostname`, `Checksum`, `DownloadUrl`, `Email`, `DnsProvider`, `AzureEnvironment`, `TsigAlgorithm`, `OvhEndpoint`, `DeploymentRef`, `DeploymentStore`, `ExchangeService`, `RdsRole` aliases |
 | Hiera data | `hiera.yaml`, `data/` | `win_acme::releases` table (URL + SHA-256 per arch) |
 | Template | `templates/settings.json.epp` | `settings.json` rendering (valid JSON) |
 | Facts | `lib/facter/*.rb` | `win_acme_version`, `win_acme_installed` (read-only) |
-| Bolt tasks | `tasks/*.{ps1,json}` | `win_acme::renew`, `win_acme::list` (PowerShell) |
-| Examples | `examples/*.pp` | Ready-to-use declarations (defaults, staging, mirror, certificates) |
+| Bolt tasks | `tasks/*.{ps1,json}` | `win_acme::renew`, `win_acme::list`, `win_acme::deploy` (PowerShell) |
+| Examples | `examples/*.pp` | Ready-to-use declarations (defaults, staging, mirror, certificates, deployments) |
 
 Runtime dependencies: `puppetlabs/stdlib`, `puppet/archive`,
 `puppetlabs/scheduled_task` (ADR 0008/0010). No custom
@@ -95,6 +96,24 @@ only a credential-directory path and read their files
 themselves. Native plugins (Cloudflare/Azure/RFC2136) are
 separate-download ZIPs deployed checksum-verified from the
 `win_acme::plugin_releases` Hiera table.
+
+Certificate deployments (ADR 0014,
+[deployment.md](deployment.md)): a `win_acme::deployment::*`
+instance publishes a secret-free manifest (selector,
+stores, exports, hooks, kind target) plus Sensitive secret
+files; the engine's applied marker hashes manifest +
+secrets + resolved thumbprint/serial, and `Test` also
+verifies live targets (store copies, export load-back,
+key ACLs, IIS binding, Exchange services, RDS roles,
+LDAPS EKU/SAN). A certificate's `$deployments` reserves
+win-acme's script installation slot for the engine
+(`-Mode DeploySet ... -Thumbprint {CertThumbprint}`), so
+scheduled renewals redeploy with the exact new
+certificate; the certificate's applied hash covers the
+deployment manifests and their secret files. Kinds differ
+only in their target action over the shared generic
+steps (store copies, PFX/PEM exports, key ACLs via icacls
+on the resolved key file).
 
 ## Trust and safety notes
 

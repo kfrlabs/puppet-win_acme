@@ -284,4 +284,79 @@ describe 'win_acme' do
       it { is_expected.to be_file }
     end
   end
+
+  # Deployment removal needs no ACME reachability and is safe
+  # to exercise live, like the certificate-absent context:
+  # manifest/marker/secret files must come and go idempotently
+  # and the engine file must be deployed.
+  context 'with a deployment ensured absent' do
+    it_behaves_like 'an idempotent resource' do
+      let(:manifest) do
+        <<-PUPPET
+        include win_acme
+        win_acme::deployment::script { 'app':
+          ensure                      => 'absent',
+          certificate_friendly_name   => 'example.com',
+          script                      => 'C:\\\\apps\\\\app\\\\import-cert.ps1',
+          credentials                 => { 'api-token' => Sensitive('absent-token') },
+        }
+        PUPPET
+      end
+    end
+
+    describe file('C:\\Program Files\\win-acme\\.puppet\\win-acme-deploy.ps1') do
+      it { is_expected.to be_file }
+    end
+
+    describe file('C:\\Program Files\\win-acme\\.puppet\\deployments\\script\\app.json') do
+      it { is_expected.not_to exist }
+    end
+  end
+
+  # Real deployment acceptance (opt-in, same env vars as the
+  # staging certificate context): a staging certificate plus a
+  # generic deployment copying it to LocalMachine\\WebHosting
+  # must converge idempotently, with engine artifacts in place
+  # and no secret material in the manifests.
+  context 'with a real staging certificate deployment (opt-in)' do
+    before(:context) do
+      skip 'Set WIN_ACME_ACCEPTANCE_CERT=1 and WIN_ACME_ACCEPTANCE_HOST=<public-fqdn-of-this-node> to run the deployment acceptance test' unless ENV.fetch('WIN_ACME_ACCEPTANCE_CERT', nil) == '1' && ENV.fetch('WIN_ACME_ACCEPTANCE_HOST', nil)
+    end
+
+    it_behaves_like 'an idempotent resource' do
+      let(:manifest) do
+        <<-PUPPET
+        class { 'win_acme':
+          acme_server   => 'letsencrypt-staging',
+          account_email => 'acme-admin@example.com',
+        }
+        win_acme::certificate { 'staging-deploy':
+          source      => 'manual',
+          hosts       => ['#{ENV.fetch('WIN_ACME_ACCEPTANCE_HOST', nil)}'],
+          acme_server => 'letsencrypt-staging',
+          accept_tos  => true,
+          deployments => ['generic/webhosting'],
+        }
+        win_acme::deployment { 'webhosting':
+          certificate_friendly_name => 'staging-deploy',
+          stores                    => ['LocalMachine\\\\WebHosting'],
+        }
+        PUPPET
+      end
+    end
+
+    describe file('C:\\Program Files\\win-acme\\.puppet\\deployments\\generic\\webhosting.json') do
+      it { is_expected.to be_file }
+      its(:content) { is_expected.to match(%r{"kind"\s*:\s*"generic"}) }
+    end
+
+    describe file('C:\\Program Files\\win-acme\\.puppet\\deployments\\generic\\webhosting.applied') do
+      it { is_expected.to be_file }
+    end
+
+    describe file('C:\\Program Files\\win-acme\\.puppet\\deployments\\sets\\staging-deploy.json') do
+      it { is_expected.to be_file }
+      its(:content) { is_expected.to include('webhosting.json') }
+    end
+  end
 end

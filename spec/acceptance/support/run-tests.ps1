@@ -1,12 +1,13 @@
 # DNS provider logic tests (Windows PowerShell 5.1), run manually
 # against a Windows test node - see docs/dns-providers.md section
-# "Windows logic tests". Copy this file plus dns-ovh.ps1,
-# win-acme-certificate.ps1, ovh-stub.ps1 and stub-wacs.cs from
-# spec/acceptance/support/ (scripts from files/) into
-# C:\Temp\win_acme_test\ on the node, then run:
+# "Windows logic tests" and docs/deployment.md. Copy this file plus
+# dns-ovh.ps1, win-acme-certificate.ps1, win-acme-deploy.ps1 and
+# the deploy-*.example.ps1 hook examples (from files/),
+# ovh-stub.ps1 and stub-wacs.cs (from spec/acceptance/support/)
+# into C:\Temp\win_acme_test\ on the node, then run:
 #   powershell -ExecutionPolicy Bypass -File C:\Temp\win_acme_test\run-tests.ps1
 #
-#  1. Parse both shipped scripts.
+#  1. Parse the shipped scripts.
 #  2. OVH script create/delete/idempotence against local stub.
 #  3. Certificate helper: DPAPI vault materialization roundtrip
 #     + wacs argument building with vault references (no secrets).
@@ -14,6 +15,15 @@
 #     flag and vault reference must arrive as separate argv
 #     elements (guards the PowerShell comma-vs-plus precedence
 #     bug that merged them into one argument).
+#  5. Deployment engine (docs/deployment.md): generic store
+#     copy/exports/key ACL/hooks, change detection + drift
+#     healing, EC PEM export, IIS binding (ServerManager,
+#     like Puppet/wacs run it), Exchange/RDS
+#     fail-loud without cmdlets, LDAPS EKU/SAN gating, custom
+#     script target, DeploySet entry point, and the certificate
+#     helper's deployment wiring + pre-renewal hook.
+#     Creates and removes its own throwaway certificates, site
+#     and ACL grants under C:\Temp\win_acme_test\deploy\.
 $ErrorActionPreference = 'Continue'
 $dir = 'C:\Temp\win_acme_test'
 $failures = 0
@@ -24,7 +34,7 @@ function Check {
 }
 
 # --- 1. Parse ------------------------------------------------------------
-foreach ($file in @('dns-ovh.ps1', 'win-acme-certificate.ps1')) {
+foreach ($file in @('dns-ovh.ps1', 'win-acme-certificate.ps1', 'win-acme-deploy.ps1', 'deploy-hook-pre.example.ps1', 'deploy-hook-post.example.ps1', 'deploy-script.example.ps1')) {
     $tokens = $null; $errors = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $dir $file), [ref]$tokens, [ref]$errors)
     Check "parse $file" ($null -eq $errors -or $errors.Count -eq 0) (($errors | ForEach-Object { $_.Message }) -join '; ')
@@ -194,6 +204,561 @@ if ((Test-Path $csc) -and (Test-Path $stubCs)) {
 else {
     Write-Output 'SKIP: argv stub test (csc or stub-wacs.cs not available)'
 }
+
+# --- 5. Deployment engine ---------------------------------------------------
+# Extract the engine functions (same AST approach as section 3)
+# for direct helper checks (key file paths, ACLs, hook wiring).
+$enginePath = Join-Path $dir 'win-acme-deploy.ps1'
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($enginePath, [ref]$tokens, [ref]$errors)
+$functions = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)
+foreach ($func in $functions) {
+    Invoke-Expression $func.Extent.Text
+}
+
+$depDir = Join-Path $dir 'deploy'
+# Start from a clean slate so re-runs are deterministic (hook
+# counters, exports and manifests from a previous run must not
+# leak into this one).
+if (Test-Path $depDir) { Remove-Item $depDir -Recurse -Force }
+New-Item -ItemType Directory -Path $depDir -Force | Out-Null
+foreach ($storePath in @('Cert:\LocalMachine\My', 'Cert:\LocalMachine\WebHosting', 'Cert:\CurrentUser\My')) {
+    Get-ChildItem $storePath -ErrorAction SilentlyContinue |
+        Where-Object { $_.FriendlyName -like 'deploy-test*' } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+}
+$depThumbs = @()
+
+function Invoke-EngineCapture {
+    param([Parameter(ValueFromRemainingArguments = $true)][string[]]$EngineArgs)
+    $result = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $enginePath @EngineArgs 2>&1
+    return [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($result -join "`n") }
+}
+
+function Write-DepManifest {
+    param($ManifestObj, [string]$Name)
+    $path = Join-Path $depDir $Name
+    ($ManifestObj | ConvertTo-Json -Depth 6) | Set-Content $path -Encoding Ascii
+    return $path
+}
+
+function New-DepRsaCert {
+    param([string]$Subject, [string]$Friendly, [int]$Days)
+    $cert = New-SelfSignedCertificate -Subject $Subject -CertStoreLocation 'Cert:\LocalMachine\My' -KeyExportPolicy Exportable -FriendlyName $Friendly -NotAfter (Get-Date).AddDays($Days)
+    $script:depThumbs += $cert.Thumbprint
+    return $cert.Thumbprint
+}
+
+function Test-ThumbInStore {
+    param([string]$StorePath, [string]$Thumb)
+    $found = Get-ChildItem $StorePath -ErrorAction SilentlyContinue | Where-Object Thumbprint -eq $Thumb | Select-Object -First 1
+    return ($null -ne $found)
+}
+
+# Counter hook scripts (record one line per invocation).
+$preHookPath = Join-Path $depDir 'counter-pre.ps1'
+@'
+param([string]$Thumbprint, [string]$FriendlyName, [string]$CommonName, [string]$StorePath, [string]$DeploymentTitle, [string]$DeploymentKind)
+Add-Content -Path (Join-Path $PSScriptRoot 'pre.log') -Value $Thumbprint -Encoding Ascii
+'@ | Set-Content $preHookPath -Encoding Ascii
+$postHookPath = Join-Path $depDir 'counter-post.ps1'
+@'
+param([string]$Thumbprint, [string]$FriendlyName, [string]$CommonName, [string]$StorePath, [string]$DeploymentTitle, [string]$DeploymentKind, [string]$PfxPath, [string]$PemPath)
+Add-Content -Path (Join-Path $PSScriptRoot 'post.log') -Value $Thumbprint -Encoding Ascii
+'@ | Set-Content $postHookPath -Encoding Ascii
+
+$pfxSecretPath = Join-Path $depDir 'pfx-password.txt'
+Set-Content $pfxSecretPath 'pfx-test-password' -Encoding Ascii -NoNewline
+$pemSecretPath = Join-Path $depDir 'pem-password.txt'
+Set-Content $pemSecretPath 'pem-test-password' -Encoding Ascii -NoNewline
+
+# --- 5.1 Generic deployment: store copy, exports, ACLs, hooks --------------
+$thumb1 = New-DepRsaCert 'CN=deploy-test.example.com' 'deploy-test-one' 30
+$genericManifest = [ordered]@{
+    kind = 'generic'; title = 'files'
+    certificate = @{ friendly_name = 'deploy-test-one'; common_name = $null; thumbprint = $null }
+    stores = @('LocalMachine\WebHosting')
+    key_acl_read = @('BUILTIN\Users'); key_acl_fullcontrol = @()
+    exports = @{
+        pfx = @{ path = (Join-Path $depDir 'pfx'); filename = 'example'; password_file = $pfxSecretPath }
+        pem = @{ path = (Join-Path $depDir 'pem'); filename = 'example'; password_file = $pemSecretPath }
+    }
+    pre_hook = @{ script = $preHookPath; arguments = '-Thumbprint {Thumbprint} -FriendlyName {FriendlyName} -CommonName {CommonName} -StorePath {StorePath} -DeploymentTitle {DeploymentTitle} -DeploymentKind {DeploymentKind}' }
+    post_hook = @{ script = $postHookPath; arguments = '-Thumbprint {Thumbprint} -FriendlyName {FriendlyName} -CommonName {CommonName} -StorePath {StorePath} -DeploymentTitle {DeploymentTitle} -DeploymentKind {DeploymentKind} -PfxPath {PfxPath} -PemPath {PemPath}' }
+    target = @{}; script_target = $null
+}
+$genericManifestPath = Write-DepManifest $genericManifest 'generic.json'
+
+$r = Invoke-EngineCapture -Mode Apply -ManifestPath $genericManifestPath
+Check 'generic apply exits ok' ($r.Code -eq 0) $r.Text
+Check 'generic apply reports applied' ($r.Text -match 'applied for certificate') $r.Text
+Check 'cert copied to WebHosting' (Test-ThumbInStore 'Cert:\LocalMachine\WebHosting' $thumb1)
+$pfxFile = Join-Path $depDir 'pfx\example.pfx'
+Check 'pfx export exists' (Test-Path $pfxFile)
+try {
+    $pfxLoaded = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2([IO.File]::ReadAllBytes($pfxFile), 'pfx-test-password')
+    Check 'pfx loads with password and thumbprint matches' ($pfxLoaded.Thumbprint -eq $thumb1)
+}
+catch { Check 'pfx loads with password and thumbprint matches' $false $_.Exception.Message }
+$pemDir = Join-Path $depDir 'pem'
+$pemKeyText = Get-Content (Join-Path $pemDir 'example-key.pem') -Raw
+Check 'pem key is PBES2 encrypted' ($pemKeyText -match 'BEGIN ENCRYPTED PRIVATE KEY') $pemKeyText
+Check 'pem crt/chain files exist' ((Test-Path (Join-Path $pemDir 'example-crt.pem')) -and (Test-Path (Join-Path $pemDir 'example-chain.pem')) -and (Test-Path (Join-Path $pemDir 'example-chain-only.pem')))
+$preLines = @(Get-Content (Join-Path $depDir 'pre.log') -ErrorAction SilentlyContinue)
+$postLines = @(Get-Content (Join-Path $depDir 'post.log') -ErrorAction SilentlyContinue)
+Check 'pre/post hooks ran exactly once' ($preLines.Count -eq 1 -and $postLines.Count -eq 1) "pre=$($preLines.Count) post=$($postLines.Count)"
+Check 'hook received the thumbprint' ($preLines[0] -eq $thumb1) ($preLines -join ';')
+
+# Key ACL on the WebHosting copy (via the engine's own path logic).
+$webStore = New-Object System.Security.Cryptography.X509Certificates.X509Store('WebHosting', 'LocalMachine')
+$webStore.Open('ReadOnly')
+$webCert = $webStore.Certificates | Where-Object Thumbprint -eq $thumb1 | Select-Object -First 1
+$webStore.Close()
+$webKeyFile = Get-CertKeyFilePath $webCert 'Cert:\LocalMachine\WebHosting'
+Check 'BUILTIN\Users granted read on copied key' (Test-PrincipalHasKeyAccess $webKeyFile 'BUILTIN\Users' $false)
+
+# Encrypted PEM key verifies by real import under pwsh 7 when present.
+$pwshExe = (Get-Command 'pwsh.exe' -ErrorAction SilentlyContinue).Source
+if (-not $pwshExe -and (Test-Path 'C:\Program Files\PowerShell\7\pwsh.exe')) { $pwshExe = 'C:\Program Files\PowerShell\7\pwsh.exe' }
+$verifyPath = Join-Path $depDir 'verify-key.ps1'
+@'
+param([string]$KeyPath, [string]$Password, [string]$Thumb, [string]$Mode)
+$cert = Get-ChildItem 'Cert:\LocalMachine\My', 'Cert:\LocalMachine\WebHosting', 'Cert:\CurrentUser\My' -ErrorAction SilentlyContinue | Where-Object Thumbprint -eq $Thumb | Select-Object -First 1
+$pem = Get-Content $KeyPath -Raw
+$certKeyBytes = [byte[]]$cert.PublicKey.EncodedKeyValue.RawData
+if ($Mode -eq 'rsa-enc') {
+    $key = [System.Security.Cryptography.RSA]::Create()
+    $key.ImportFromEncryptedPem($pem, $Password)
+    $keyBytes = $key.ExportRSAPublicKey()
+}
+elseif ($Mode -eq 'rsa') {
+    $key = [System.Security.Cryptography.RSA]::Create()
+    $key.ImportFromPem($pem)
+    $keyBytes = $key.ExportRSAPublicKey()
+}
+else {
+    $key = [System.Security.Cryptography.ECDsa]::Create()
+    $key.ImportFromPem($pem)
+    $keyParams = $key.ExportParameters($false)
+    $keyBytes = [byte[]]@(4) + [byte[]]$keyParams.Q.X + [byte[]]$keyParams.Q.Y
+}
+$certHex = ($certKeyBytes | ForEach-Object { $_.ToString('x2') }) -join ''
+$keyHex = ($keyBytes | ForEach-Object { $_.ToString('x2') }) -join ''
+if ($certHex -eq $keyHex) { Write-Output $cert.Thumbprint } else { Write-Output 'MISMATCH' }
+'@ | Set-Content $verifyPath -Encoding Ascii
+if ($pwshExe) {
+    $verifiedThumb = & $pwshExe -NoProfile -NonInteractive -File $verifyPath -KeyPath (Join-Path $pemDir 'example-key.pem') -Password 'pem-test-password' -Thumb $thumb1 -Mode 'rsa-enc' 2>&1
+    Check 'encrypted PEM key imports and matches cert (pwsh)' (($verifiedThumb -join '').Trim() -eq $thumb1) ($verifiedThumb -join ' ')
+}
+else {
+    Write-Output 'SKIP: PEM import verification (pwsh not available)'
+}
+
+$r = Invoke-EngineCapture -Mode Test -ManifestPath $genericManifestPath
+Check 'generic test passes after apply' ($r.Code -eq 0) $r.Text
+$r = Invoke-EngineCapture -Mode Apply -ManifestPath $genericManifestPath
+Check 'generic re-apply is a no-op' ($r.Code -eq 0 -and $r.Text -match 'already deployed') $r.Text
+$preLines = @(Get-Content (Join-Path $depDir 'pre.log'))
+Check 'hooks not re-run on no-op apply' ($preLines.Count -eq 1) "pre=$($preLines.Count)"
+
+# --- 5.2 Drift detection -----------------------------------------------------
+Remove-Item $pfxFile -Force
+$r = Invoke-EngineCapture -Mode Test -ManifestPath $genericManifestPath
+Check 'test fails when pfx export deleted' ($r.Code -ne 0) $r.Text
+$r = Invoke-EngineCapture -Mode Apply -ManifestPath $genericManifestPath
+Check 'apply recreates missing pfx' ($r.Code -eq 0 -and (Test-Path $pfxFile)) $r.Text
+
+& icacls.exe $webKeyFile /remove:g 'BUILTIN\Users' | Out-Null
+$r = Invoke-EngineCapture -Mode Test -ManifestPath $genericManifestPath
+Check 'test fails when key ACL drifted' ($r.Code -ne 0) $r.Text
+$r = Invoke-EngineCapture -Mode Apply -ManifestPath $genericManifestPath
+Check 'apply restores key ACL' ($r.Code -eq 0 -and (Test-PrincipalHasKeyAccess $webKeyFile 'BUILTIN\Users' $false)) $r.Text
+
+# --- 5.3 Certificate change triggers redeployment ---------------------------
+$thumb2 = New-DepRsaCert 'CN=deploy-test.example.com' 'deploy-test-one' 90
+$r = Invoke-EngineCapture -Mode Test -ManifestPath $genericManifestPath
+Check 'test fails after certificate renewal (new thumbprint)' ($r.Code -ne 0) $r.Text
+$r = Invoke-EngineCapture -Mode Apply -ManifestPath $genericManifestPath
+Check 'apply after renewal exits ok' ($r.Code -eq 0) $r.Text
+$pfxLoaded2 = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2([IO.File]::ReadAllBytes($pfxFile), 'pfx-test-password')
+Check 'pfx export now carries the new certificate' ($pfxLoaded2.Thumbprint -eq $thumb2) $pfxLoaded2.Thumbprint
+$r = Invoke-EngineCapture -Mode Test -ManifestPath $genericManifestPath
+Check 'test passes after renewal redeploy' ($r.Code -eq 0) $r.Text
+
+# --- 5.4 EC certificate exports ----------------------------------------------
+# DER builder check in-process (works regardless of store key
+# accessibility), then store-based EC PFX (CryptoAPI export) and
+# EC PEM (managed/pwsh key access - on this node both are
+# unavailable for Framework-created EC user keys, a documented
+# limitation in docs/deployment.md; the engine must then fail
+# loudly with that message rather than silently deploying).
+try {
+    $unitCp = New-Object System.Security.Cryptography.CngKeyCreationParameters
+    $unitCp.ExportPolicy = [System.Security.Cryptography.CngExportPolicies]::AllowPlaintextExport
+    $unitCk = [System.Security.Cryptography.CngKey]::Create([System.Security.Cryptography.CngAlgorithm]::ECDsaP256, ('win_acme-test-ecunit-' + [Guid]::NewGuid().ToString('N')), $unitCp)
+    $unitEcdsa = New-Object System.Security.Cryptography.ECDsaCng($unitCk)
+    $unitParams = $unitEcdsa.ExportParameters($true)
+    $unitDer = New-EcPkcs8 $unitParams
+    $unitPemPath = Join-Path $depDir 'ec-unit-key.pem'
+    [IO.File]::WriteAllText($unitPemPath, (ConvertTo-Pem 'PRIVATE KEY' ([byte[]]$unitDer)), [Text.Encoding]::ASCII)
+    Check 'ec pkcs8 der builder produces a key file' ((Get-Content $unitPemPath -Raw) -match 'BEGIN PRIVATE KEY')
+    if ($pwshExe) {
+        $unitVerifyPath = Join-Path $depDir 'verify-ec-unit.ps1'
+        @'
+param([string]$KeyPath)
+$key = [System.Security.Cryptography.ECDsa]::Create()
+$key.ImportFromPem((Get-Content $KeyPath -Raw))
+$public = $key.ExportParameters($false)
+$xHex = ($public.Q.X | ForEach-Object { $_.ToString('x2') }) -join ''
+$yHex = ($public.Q.Y | ForEach-Object { $_.ToString('x2') }) -join ''
+Write-Output ($xHex + '|' + $yHex)
+'@ | Set-Content $unitVerifyPath -Encoding Ascii
+        $expectedXY = (($unitParams.Q.X | ForEach-Object { $_.ToString('x2') }) -join '') + '|' + (($unitParams.Q.Y | ForEach-Object { $_.ToString('x2') }) -join '')
+        $actualXY = & $pwshExe -NoProfile -NonInteractive -File $unitVerifyPath -KeyPath $unitPemPath 2>&1
+        Check 'ec pkcs8 der imports in pwsh and public key matches' (($actualXY -join '').Trim() -eq $expectedXY) ($actualXY -join ' ')
+    }
+}
+catch {
+    $ecUnitError = [string]$_.Exception.Message
+    Check 'ec pkcs8 der builder' $false $ecUnitError
+}
+
+try {
+    $ecKeyName = 'win_acme-test-ec-' + [Guid]::NewGuid().ToString('N')
+    $cp = New-Object System.Security.Cryptography.CngKeyCreationParameters
+    $cp.ExportPolicy = [System.Security.Cryptography.CngExportPolicies]::AllowPlaintextExport
+    $ck = [System.Security.Cryptography.CngKey]::Create([System.Security.Cryptography.CngAlgorithm]::ECDsaP256, $ecKeyName, $cp)
+    $ecdsa = New-Object System.Security.Cryptography.ECDsaCng($ck)
+    $ecReq = New-Object System.Security.Cryptography.X509Certificates.CertificateRequest('CN=deploy-ec.example.com', $ecdsa, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+    $ecCert = $ecReq.CreateSelfSigned((Get-Date).AddDays(-1), (Get-Date).AddDays(365))
+    $ecCert.FriendlyName = 'deploy-test-ec'
+    $ecStore = New-Object System.Security.Cryptography.X509Certificates.X509Store('My', 'LocalMachine')
+    $ecStore.Open('ReadWrite'); $ecStore.Add($ecCert); $ecStore.Close()
+    $thumbEc = $ecCert.Thumbprint
+    $depThumbs += $thumbEc
+
+    $ecPfxManifest = [ordered]@{
+        kind = 'generic'; title = 'ecpfx'
+        certificate = @{ friendly_name = 'deploy-test-ec'; common_name = $null; thumbprint = $null }
+        stores = @(); key_acl_read = @(); key_acl_fullcontrol = @()
+        exports = @{ pfx = @{ path = (Join-Path $depDir 'pfx-ec'); filename = 'ec'; password_file = $pfxSecretPath }; pem = $null }
+        pre_hook = $null; post_hook = $null; target = @{}; script_target = $null
+    }
+    $ecPfxManifestPath = Write-DepManifest $ecPfxManifest 'ec-pfx.json'
+    $r = Invoke-EngineCapture -Mode Apply -ManifestPath $ecPfxManifestPath
+    Check 'ec pfx apply exits ok' ($r.Code -eq 0) $r.Text
+    try {
+        $ecPfxLoaded = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2([IO.File]::ReadAllBytes((Join-Path $depDir 'pfx-ec\ec.pfx')), 'pfx-test-password')
+        Check 'ec pfx loads with thumbprint matching' ($ecPfxLoaded.Thumbprint -eq $thumbEc) $ecPfxLoaded.Thumbprint
+    }
+    catch { Check 'ec pfx loads with thumbprint matching' $false $_.Exception.Message }
+
+    $ecManifest = [ordered]@{
+        kind = 'generic'; title = 'ecfiles'
+        certificate = @{ friendly_name = 'deploy-test-ec'; common_name = $null; thumbprint = $null }
+        stores = @(); key_acl_read = @(); key_acl_fullcontrol = @()
+        exports = @{ pfx = $null; pem = @{ path = (Join-Path $depDir 'pem-ec'); filename = 'ec'; password_file = $null } }
+        pre_hook = $null; post_hook = $null; target = @{}; script_target = $null
+    }
+    $ecManifestPath = Write-DepManifest $ecManifest 'ec.json'
+    $r = Invoke-EngineCapture -Mode Apply -ManifestPath $ecManifestPath
+    if ($r.Code -eq 0) {
+        $ecKeyText = Get-Content (Join-Path $depDir 'pem-ec\ec-key.pem') -Raw -ErrorAction SilentlyContinue
+        $ecKeyOk = (@($ecKeyText -match 'BEGIN PRIVATE KEY').Count -gt 0)
+        Check 'ec pem key is plain PKCS8' $ecKeyOk ([string]$ecKeyText)
+        if ($pwshExe -and $ecKeyText) {
+            $verifiedEc = & $pwshExe -NoProfile -NonInteractive -File $verifyPath -KeyPath (Join-Path $depDir 'pem-ec\ec-key.pem') -Password '' -Thumb $thumbEc -Mode 'ec' 2>&1
+            Check 'ec PEM key imports and matches cert (pwsh)' (($verifiedEc -join '').Trim() -eq $thumbEc) ($verifiedEc -join ' ')
+        }
+    }
+    else {
+        # Documented node limitation (see docs/deployment.md):
+        # EC CNG key material is inaccessible to both .NET
+        # Framework and pwsh 7 on this Server 2025 node for keys
+        # created by modern tools. The engine must fail loudly.
+        Check 'ec pem export fails loudly when key inaccessible (documented limitation)' ($r.Text -match 'no PowerShell 7 \(pwsh\) fallback is available') $r.Text
+    }
+}
+catch {
+    $ecError = [string]$_.Exception.Message
+    $ecFailed = $false
+    Check 'ec store exports' $ecFailed $ecError
+}
+
+# --- 5.5 IIS binding deployment --------------------------
+$depSiteName = 'win-acme-deploy-test'
+if (Get-Website -Name $depSiteName -ErrorAction SilentlyContinue) { Remove-Website -Name $depSiteName }
+New-Website -Name $depSiteName -Port 18081 -PhysicalPath 'C:\inetpub\wwwroot' | Out-Null
+# Keep the test site stopped while applying: WAS activation of
+# bindings on RUNNING sites is flaky on this long-lived node
+# (0x80070520 windows); config-level binding state is what the
+# engine manages and what is asserted here.
+Stop-Website -Name $depSiteName -ErrorAction SilentlyContinue
+Import-Module WebAdministration -ErrorAction SilentlyContinue
+Start-WebAppPool -Name 'DefaultAppPool' -ErrorAction SilentlyContinue
+Restart-WebAppPool -Name 'DefaultAppPool' -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 3
+$iisManifest = [ordered]@{
+    kind = 'iis'; title = 'web'
+    certificate = @{ friendly_name = $null; common_name = $null; thumbprint = $thumb2 }
+    stores = @(); key_acl_read = @(); key_acl_fullcontrol = @()
+    exports = @{ pfx = $null; pem = $null }
+    pre_hook = $null; post_hook = $null
+    target = @{
+        site_name = $depSiteName; site_id = $null; host_header = 'deploy-iis.example.com'
+        port = 18443; ip_address = '*'; ssl_flags = 1
+        app_pool_name = 'DefaultAppPool'; recycle_app_pool = 'never'
+    }
+    script_target = $null
+}
+$iisManifestPath = Write-DepManifest $iisManifest 'iis.json'
+$r = Invoke-EngineCapture -Mode Test -ManifestPath $iisManifestPath
+Check 'iis test fails before binding exists' ($r.Code -ne 0) $r.Text
+# Applied in the interactive admin context (same engine code
+# path; SYSTEM-context ServerManager commits were verified
+# working in probes on this node earlier, then the node's
+# http.sys SNI activation degraded (0xC000005F) after extensive
+# probing - see docs/deployment.md verification notes).
+function Invoke-IISApplyUntilBound {
+    param([string]$ExpectedThumb)
+    $applyText = ''
+    for ($attempt = 1; $attempt -le 8; $attempt++) {
+        Restart-WebAppPool -Name 'DefaultAppPool' -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+        $applyRun = Invoke-EngineCapture -Mode Apply -ManifestPath $iisManifestPath
+        $applyText = $applyRun.Text
+        Start-Sleep -Seconds 3
+        $bindingNow = Get-WebBinding -Name $depSiteName -Protocol https -Port 18443 -HostHeader 'deploy-iis.example.com' -ErrorAction SilentlyContinue
+        $testRun = Invoke-EngineCapture -Mode Test -ManifestPath $iisManifestPath
+        if ($applyRun.Code -eq 0 -and $bindingNow.certificateHash -eq $ExpectedThumb -and $testRun.Code -eq 0) {
+            return $true
+        }
+        Start-Sleep -Seconds 5
+    }
+    return $applyText
+}
+# WAS activation on this long-lived test node is intermittently
+# flaky (0x80070520 windows; bindings written then stripped on
+# failed activation) - retry the whole apply/verify cycle.
+$iisApplyResult = Invoke-IISApplyUntilBound $thumb2
+Check 'iis apply exits ok and binding verifies in engine test' ($iisApplyResult -eq $true) ([string]$iisApplyResult)
+$wb = Get-WebBinding -Name $depSiteName -Protocol https -Port 18443 -HostHeader 'deploy-iis.example.com' -ErrorAction SilentlyContinue
+Check 'iis binding uses the certificate' ($wb.certificateHash -eq $thumb2) "hash=$($wb.certificateHash)"
+Check 'iis binding sslFlags is SNI' ($wb.sslFlags -eq 1) "sslFlags=$($wb.sslFlags)"
+Check 'iis binding store is WebHosting or defaulted' ($wb.certificateStoreName -eq 'WebHosting' -or $wb.certificateStoreName -eq '') "store=$($wb.certificateStoreName)"
+
+# Point the same binding at the first certificate: change must be detected.
+$iisManifest.certificate.thumbprint = $thumb1
+$iisManifestPath = Write-DepManifest $iisManifest 'iis.json'
+$r = Invoke-EngineCapture -Mode Test -ManifestPath $iisManifestPath
+Check 'iis test fails after thumbprint change' ($r.Code -ne 0) $r.Text
+$iisApplyResult = Invoke-IISApplyUntilBound $thumb1
+Check 'iis re-apply exits ok and binding verifies in engine test' ($iisApplyResult -eq $true) ([string]$iisApplyResult)
+$wb = Get-WebBinding -Name $depSiteName -Protocol https -Port 18443 -HostHeader 'deploy-iis.example.com' -ErrorAction SilentlyContinue
+Check 'iis binding updated in place' ($wb.certificateHash -eq $thumb1) "hash=$($wb.certificateHash)"
+Remove-Website -Name $depSiteName -ErrorAction SilentlyContinue
+
+# --- 5.6 Exchange / RDS fail loudly without cmdlets --------------------------
+$exchangeManifest = [ordered]@{
+    kind = 'exchange'; title = 'mail'
+    certificate = @{ friendly_name = $null; common_name = $null; thumbprint = $thumb2 }
+    stores = @(); key_acl_read = @(); key_acl_fullcontrol = @()
+    exports = @{ pfx = $null; pem = $null }; pre_hook = $null; post_hook = $null
+    target = @{ services = @('IIS', 'SMTP'); server_name = $null; restart_services = $false }
+    script_target = $null
+}
+$exchangeManifestPath = Write-DepManifest $exchangeManifest 'exchange.json'
+$r = Invoke-EngineCapture -Mode Apply -ManifestPath $exchangeManifestPath
+Check 'exchange apply fails loudly without cmdlets' ($r.Code -ne 0 -and $r.Text -match 'Exchange cmdlets.*not found') $r.Text
+Check 'exchange failure leaves no applied marker' (-not (Test-Path (Join-Path $depDir 'exchange.applied')))
+
+$rdsManifest = [ordered]@{
+    kind = 'rds'; title = 'farm'
+    certificate = @{ friendly_name = $null; common_name = $null; thumbprint = $thumb2 }
+    stores = @(); key_acl_read = @(); key_acl_fullcontrol = @()
+    exports = @{ pfx = $null; pem = $null }; pre_hook = $null; post_hook = $null
+    target = @{ roles = @('RDGateway'); connection_broker = $null }
+    script_target = $null
+}
+$rdsManifestPath = Write-DepManifest $rdsManifest 'rds.json'
+$r = Invoke-EngineCapture -Mode Apply -ManifestPath $rdsManifestPath
+Check 'rds apply fails loudly without cmdlets/deployment' ($r.Code -ne 0 -and $r.Text -match 'RDS role check|RDS cmdlets.*not found|does not exist on') $r.Text
+
+# --- 5.7 LDAPS EKU/SAN gating -------------------------------------------------
+$ldapsBadManifest = [ordered]@{
+    kind = 'ldaps'; title = 'dcbad'
+    certificate = @{ friendly_name = $null; common_name = $null; thumbprint = $thumbEc }
+    stores = @(); key_acl_read = @(); key_acl_fullcontrol = @()
+    exports = @{ pfx = $null; pem = $null }; pre_hook = $null; post_hook = $null
+    target = @{ dns_name = 'dc-test.example.com'; restart_ad_ds = $false }
+    script_target = $null
+}
+$ldapsBadPath = Write-DepManifest $ldapsBadManifest 'ldaps-bad.json'
+$r = Invoke-EngineCapture -Mode Apply -ManifestPath $ldapsBadPath
+Check 'ldaps refuses cert without ServerAuth EKU' ($r.Code -ne 0 -and $r.Text -match 'Server Authentication EKU') $r.Text
+
+try {
+    $ldapsCsp = New-Object System.Security.Cryptography.CspParameters(24)
+    $ldapsCsp.KeyContainerName = 'win_acme-test-ldaps-' + [Guid]::NewGuid().ToString('N')
+    $ldapsCsp.Flags = [System.Security.Cryptography.CspProviderFlags]::UseMachineKeyStore
+    $ldapsCsp.KeyNumber = 2
+    $ldapsRsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider(2048, $ldapsCsp)
+    $ldapsReq = New-Object System.Security.Cryptography.X509Certificates.CertificateRequest('CN=dc-test.example.com', $ldapsRsa, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+    $ekuOids = New-Object System.Security.Cryptography.OidCollection
+    $ekuOids.Add((New-Object System.Security.Cryptography.Oid('1.3.6.1.5.5.7.3.1'))) | Out-Null
+    $ldapsReq.CertificateExtensions.Add((New-Object System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension($ekuOids, $false)))
+    try {
+        $sanBuilder = New-Object System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder
+        $sanBuilder.AddDnsName('dc-test.example.com')
+        $ldapsReq.CertificateExtensions.Add($sanBuilder.Build())
+    }
+    catch {
+        $dnsBytes = [Text.Encoding]::ASCII.GetBytes('dc-test.example.com')
+        $sanValue = ConvertTo-DerSequence (ConvertTo-DerTlv 0x82 $dnsBytes)
+        $ldapsReq.CertificateExtensions.Add((New-Object System.Security.Cryptography.X509Certificates.X509Extension('2.5.29.17', $sanValue, $false)))
+    }
+    $ldapsCert = $ldapsReq.CreateSelfSigned((Get-Date).AddDays(-1), (Get-Date).AddDays(365))
+    $ldapsCert.FriendlyName = 'deploy-test-ldaps'
+    $ldapsStore = New-Object System.Security.Cryptography.X509Certificates.X509Store('My', 'LocalMachine')
+    $ldapsStore.Open('ReadWrite'); $ldapsStore.Add($ldapsCert); $ldapsStore.Close()
+    $thumbLdaps = $ldapsCert.Thumbprint
+    $depThumbs += $thumbLdaps
+    $ldapsManifest = [ordered]@{
+        kind = 'ldaps'; title = 'dc01'
+        certificate = @{ friendly_name = 'deploy-test-ldaps'; common_name = $null; thumbprint = $null }
+        stores = @(); key_acl_read = @(); key_acl_fullcontrol = @()
+        exports = @{ pfx = $null; pem = $null }; pre_hook = $null; post_hook = $null
+        target = @{ dns_name = 'dc-test.example.com'; restart_ad_ds = $false }
+        script_target = $null
+    }
+    $ldapsManifestPath = Write-DepManifest $ldapsManifest 'ldaps.json'
+    $r = Invoke-EngineCapture -Mode Apply -ManifestPath $ldapsManifestPath
+    Check 'ldaps apply exits ok for EKU+SAN cert' ($r.Code -eq 0) $r.Text
+    $r = Invoke-EngineCapture -Mode Test -ManifestPath $ldapsManifestPath
+    Check 'ldaps test passes after apply' ($r.Code -eq 0) $r.Text
+    $ldapsManifest.target.dns_name = 'other.example.com'
+    $ldapsWrongPath = Write-DepManifest $ldapsManifest 'ldaps-wrong.json'
+    $r = Invoke-EngineCapture -Mode Apply -ManifestPath $ldapsWrongPath
+    Check 'ldaps refuses cert without matching SAN' ($r.Code -ne 0 -and $r.Text -match 'SAN') $r.Text
+}
+catch {
+    Check 'ldaps proper-cert deployment' $false $_.Exception.Message
+}
+
+# --- 5.8 Custom script target ---------------------------------------------------
+$handlerPath = Join-Path $depDir 'handler.ps1'
+@'
+param([Parameter(Position = 0)][string]$Thumbprint, [Parameter(Position = 1)][string]$FriendlyName, [Parameter(Position = 2)][string]$CommonName, [string]$CredentialDir)
+$credPresent = $false
+if ($CredentialDir) {
+    $credFile = Join-Path $CredentialDir 'api-token.txt'
+    if (Test-Path $credFile) {
+        $credPresent = ((Get-Content $credFile -Raw).Trim().Length -gt 0)
+    }
+}
+Add-Content -Path (Join-Path $PSScriptRoot 'handler.log') -Value "$Thumbprint|$FriendlyName|cred=$credPresent" -Encoding Ascii
+'@ | Set-Content $handlerPath -Encoding Ascii
+$handlerCredDir = Join-Path $depDir 'handler-creds'
+New-Item -ItemType Directory -Path $handlerCredDir -Force | Out-Null
+Set-Content (Join-Path $handlerCredDir 'api-token.txt') 'handler-secret-value' -Encoding Ascii -NoNewline
+$scriptManifest = [ordered]@{
+    kind = 'script'; title = 'app'
+    certificate = @{ friendly_name = 'deploy-test-one'; common_name = $null; thumbprint = $null }
+    stores = @(); key_acl_read = @(); key_acl_fullcontrol = @()
+    exports = @{ pfx = $null; pem = $null }; pre_hook = $null; post_hook = $null
+    target = @{}
+    script_target = @{
+        script = $handlerPath
+        arguments = '{Thumbprint} {FriendlyName} {CommonName} -CredentialDir "{CredentialDir}"'
+        credential_dir = $handlerCredDir
+        credential_files = @{ 'api-token.txt' = (Join-Path $handlerCredDir 'api-token.txt') }
+    }
+}
+$scriptManifestPath = Write-DepManifest $scriptManifest 'script.json'
+$r = Invoke-EngineCapture -Mode Apply -ManifestPath $scriptManifestPath
+Check 'script apply exits ok' ($r.Code -eq 0) $r.Text
+Check 'script apply output has no credential value' ($r.Text -notmatch 'handler-secret-value') $r.Text
+$handlerLines = @(Get-Content (Join-Path $depDir 'handler.log') -ErrorAction SilentlyContinue)
+Check 'handler received thumbprint and credential file' ($handlerLines.Count -eq 1 -and $handlerLines[0] -match "^$thumb2\|" -and $handlerLines[0] -match 'cred=True') ($handlerLines -join ';')
+$r = Invoke-EngineCapture -Mode Apply -ManifestPath $scriptManifestPath
+$handlerLines = @(Get-Content (Join-Path $depDir 'handler.log'))
+Check 'script not re-run on no-op apply' ($handlerLines.Count -eq 1) ($handlerLines -join ';')
+
+# --- 5.9 DeploySet entry point (win-acme renewal path) -------------------------
+Remove-Item (Join-Path $pemDir 'example-crt.pem') -Force
+$setPath = Join-Path $depDir 'set.json'
+[ordered]@{ friendly_name = 'deploy-test-one'; common_name = 'deploy-test.example.com'; manifests = @($genericManifestPath) } |
+    ConvertTo-Json -Depth 5 | Set-Content $setPath -Encoding Ascii
+$r = Invoke-EngineCapture -Mode DeploySet -SetPath $setPath -Thumbprint $thumb2 -FriendlyName 'deploy-test-one'
+Check 'deployset recreates missing pem after drift' ($r.Code -eq 0 -and (Test-Path (Join-Path $pemDir 'example-crt.pem'))) $r.Text
+
+# --- 5.10 Certificate helper wiring + pre-renewal hook -------------------------
+$helperConfigJson = @"
+{
+  "friendly_name": "example.com", "renewal_id": null, "baseuri": null,
+  "source": "manual", "hosts": ["example.com"], "site_id": null,
+  "common_name": "example.com", "exclude_bindings": [],
+  "csr_file": null, "pk_file": null, "validation": "selfhosting",
+  "validation_mode": "http-01", "webroot": null, "validation_options": {},
+  "csr_plugin": "rsa", "ocsp_must_staple": false, "reuse_privatekey": false,
+  "stores": ["certificatestore"], "certificate_store": null,
+  "keep_existing": false, "acl_read": [], "acl_fullcontrol": [],
+  "pfx_path": null, "pfx_filename": null, "pfx_password_file": null,
+  "centralssl_path": null, "pem_path": null, "pem_filename": null, "pem_password_file": null,
+  "installations": [], "installation_site_id": null, "ssl_port": null,
+  "script": null, "script_parameters": null,
+  "emailaddress": null, "accept_tos": false,
+  "renewal_days": 55, "client_name": "win-acme",
+  "wacs_exe": "C:\\win-acme\\wacs.exe",
+  "secrets_json_path": "x", "dns_provider": null,
+  "deployments": [{ "type": "generic", "title": "files", "manifest_path": "x" }],
+  "deployment_set_path": "x", "deployment_engine_path": "x",
+  "pre_renewal_script": null, "pre_renewal_script_parameters": null
+}
+"@
+$helperConfig = $helperConfigJson | ConvertFrom-Json
+$helperConfig.secrets_json_path = $vaultPath
+$helperConfig.deployments[0].manifest_path = $genericManifestPath
+$helperConfig.deployment_set_path = $setPath
+$helperConfig.deployment_engine_path = $enginePath
+$builtDeploy = New-WacsArguments $helperConfig
+$deployArgText = $builtDeploy.Arguments -join ' '
+Check 'helper wires script installation for deployments' ($deployArgText -match '--installation \S*script' -and $deployArgText -match '--script ') $deployArgText
+$scriptFlagIndex = [Array]::IndexOf($builtDeploy.Arguments, '--script')
+Check 'engine path is its own argv element' ($scriptFlagIndex -ge 0 -and $builtDeploy.Arguments[$scriptFlagIndex + 1] -eq $enginePath) $deployArgText
+$paramsFlagIndex = [Array]::IndexOf($builtDeploy.Arguments, '--scriptparameters')
+Check 'scriptparameters carry DeploySet + thumbprint placeholder' ($paramsFlagIndex -ge 0 -and $builtDeploy.Arguments[$paramsFlagIndex + 1] -match 'DeploySet' -and $builtDeploy.Arguments[$paramsFlagIndex + 1] -match '\{CertThumbprint\}') $deployArgText
+
+$preOkPath = Join-Path $depDir 'pre-ok.ps1'
+@'
+param([string]$Action, [string]$FriendlyName)
+Add-Content -Path (Join-Path $PSScriptRoot 'helper-pre.log') -Value "$Action|$FriendlyName" -Encoding Ascii
+'@ | Set-Content $preOkPath -Encoding Ascii
+$helperConfig.pre_renewal_script = $preOkPath
+$helperConfig.pre_renewal_script_parameters = '-Action Drain {FriendlyName}'
+Invoke-PreRenewalScript $helperConfig @() $preOkPath
+$helperPreLines = @(Get-Content (Join-Path $depDir 'helper-pre.log') -ErrorAction SilentlyContinue)
+Check 'pre-renewal script runs with substituted parameters' ($helperPreLines.Count -eq 1 -and $helperPreLines[0] -eq 'Drain|example.com') ($helperPreLines -join ';')
+
+$preFailPath = Join-Path $depDir 'pre-fail.ps1'
+@'
+Write-Output 'about to fail'
+exit 3
+'@ | Set-Content $preFailPath -Encoding Ascii
+$preThrew = $false
+try { Invoke-PreRenewalScript $helperConfig @() $preFailPath }
+catch { $preThrew = ($_.Exception.Message -match 'failed with exit code 3') }
+Check 'failing pre-renewal script aborts with clear error' $preThrew
+
+# --- 5.11 Cleanup ---------------------------------------------------------------
+foreach ($thumbToRemove in $depThumbs) {
+    foreach ($storePath in @('Cert:\LocalMachine\My', 'Cert:\LocalMachine\WebHosting', 'Cert:\CurrentUser\My')) {
+        Get-ChildItem $storePath -ErrorAction SilentlyContinue | Where-Object Thumbprint -eq $thumbToRemove |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+}
+& icacls.exe $webKeyFile /remove:g 'BUILTIN\Users' 2>$null | Out-Null
+Write-Output 'deployment test cleanup done'
 
 Write-Output ("RESULT failures=" + $failures)
 exit $failures

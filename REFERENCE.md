@@ -14,6 +14,7 @@
 
 * `win_acme::certificates`: Deploys the win-acme certificate helper (private)
 * `win_acme::config`: Manages the win-acme settings.json configuration file
+* `win_acme::deployments`: Deploys the certificate deployment engine (private)
 * `win_acme::install`: Installs win-acme from the upstream release archive
 * `win_acme::plugins`: Deploys the DNS plugin support directories and shipped scripts (private)
 
@@ -22,6 +23,12 @@
 #### Public Defined types
 
 * [`win_acme::certificate`](#win_acme--certificate): Requests and manages an ACME certificate via win-acme
+* [`win_acme::deployment`](#win_acme--deployment): Generic certificate deployment (stores, exports, ACLs, hooks)
+* [`win_acme::deployment::exchange`](#win_acme--deployment--exchange): Exchange Server certificate deployment
+* [`win_acme::deployment::iis`](#win_acme--deployment--iis): IIS HTTPS binding deployment
+* [`win_acme::deployment::ldaps`](#win_acme--deployment--ldaps): LDAPS (AD DS) certificate deployment
+* [`win_acme::deployment::rds`](#win_acme--deployment--rds): Remote Desktop Services certificate deployment
+* [`win_acme::deployment::script`](#win_acme--deployment--script): Custom-script certificate deployment (third-party apps)
 * [`win_acme::plugin::azure`](#win_acme--plugin--azure): Azure DNS provider account for win-acme
 * [`win_acme::plugin::cloudflare`](#win_acme--plugin--cloudflare): Cloudflare DNS-01 provider account for win-acme
 * [`win_acme::plugin::ovh`](#win_acme--plugin--ovh): OVH DNS-01 provider account for win-acme (script based)
@@ -30,6 +37,7 @@
 
 #### Private Defined types
 
+* `win_acme::deployment::instance`: Renders one certificate deployment manifest (private)
 * `win_acme::plugin::package`: Deploys one separate-download win-acme DNS plugin ZIP (private)
 
 ### Data types
@@ -38,11 +46,15 @@
 * [`Win_acme::AzureEnvironment`](#Win_acme--AzureEnvironment): Azure environment accepted by the Azure DNS validation plugin (--azureenvironment): the well-known Azure clouds, or a custom Azure Resource M
 * [`Win_acme::Checksum`](#Win_acme--Checksum): SHA-256 checksum (hexadecimal) of a win-acme release asset. The archive resource verifies the downloaded ZIP against this digest before extra
 * [`Win_acme::CsrPlugin`](#Win_acme--CsrPlugin): CSR plugin used by a win-acme renewal to generate the key pair and certificate signing request. Mirrors the wacs --csr CLI argument. Key size
+* [`Win_acme::DeploymentRef`](#Win_acme--DeploymentRef): Deployment reference used by win_acme::certificate's $deployments parameter: '<deployment-type>/<deployment-title>' such as 'iis/web' or 'exc
+* [`Win_acme::DeploymentStore`](#Win_acme--DeploymentStore): Target Windows certificate store for a certificate deployment (win_acme::deployment::* $stores): the certificate (with private key) is copied
 * [`Win_acme::DnsProvider`](#Win_acme--DnsProvider): DNS provider reference used by win_acme::certificate's $dns_provider parameter: '<provider-type>/<provider-title>' such as 'cloudflare/prod'
 * [`Win_acme::DownloadUrl`](#Win_acme--DownloadUrl): Download URL for a win-acme release asset. Only TLS-protected transports are accepted: `https://` for artifact mirrors (and the official GitH
 * [`Win_acme::Email`](#Win_acme--Email): Email address accepted for win-acme contact/notification settings. Deliberately a pragmatic shape check (local@domain.tld), not a full RFC 53
+* [`Win_acme::ExchangeService`](#Win_acme--ExchangeService): Exchange Server service a certificate can be enabled for with Enable-ExchangeCertificate -Services. Mirrors the cmdlet's AllowedServices valu
 * [`Win_acme::Hostname`](#Win_acme--Hostname): DNS host name accepted in certificate host lists, including a leading wildcard label (`*.example.com`) for wildcard certificates. Deliberatel
 * [`Win_acme::OvhEndpoint`](#Win_acme--OvhEndpoint): OVH API endpoint (region) used by the OVH DNS script provider. Maps to the region base URLs documented by OVH: ovh-eu (https://eu.api.ovh.com
+* [`Win_acme::RdsRole`](#Win_acme--RdsRole): Remote Desktop Services role a certificate can be assigned to with Set-RDCertificate -Role (RDMgmt module). Mirrors the cmdlet's RDCertificat
 * [`Win_acme::Source`](#Win_acme--Source): Source plugin used by a win-acme renewal to enumerate the hosts that a certificate is requested for. Mirrors the wacs --source CLI argument.
 * [`Win_acme::StorePlugin`](#Win_acme--StorePlugin): Store plugin used by a win-acme renewal to save the issued certificate. Mirrors the wacs --store CLI argument; several plugins may be combine
 * [`Win_acme::TsigAlgorithm`](#Win_acme--TsigAlgorithm): TSIG HMAC algorithm accepted by the RFC2136 DNS validation plugin (--tsigkeyalgorithm). win-acme falls back to md5 when the value cannot be p
@@ -51,6 +63,7 @@
 
 ### Tasks
 
+* [`deploy`](#deploy): Run the win-acme certificate deployment engine (win-acme-deploy.ps1) once: Test (change detection only), Apply (deploy one manifest when chan
 * [`list`](#list): List all win-acme renewals configured on the node (wacs.exe --list).
 * [`renew`](#renew): Run win-acme (wacs.exe) to renew certificates that are due (wacs.exe --renew). Optionally force renewal and/or target a single renewal by fri
 
@@ -559,6 +572,27 @@ win_acme::certificate { 'example.com':
 }
 ```
 
+##### Deploying every renewal to IIS and Exchange
+
+```puppet
+win_acme::certificate { 'mail.example.com':
+  source      => 'manual',
+  hosts       => ['mail.example.com'],
+  deployments => ['iis/web', 'exchange/mail'],
+}
+
+win_acme::deployment::iis { 'web':
+  certificate_friendly_name => 'mail.example.com',
+  site_name                 => 'Default Web Site',
+  host_header               => 'mail.example.com',
+}
+
+win_acme::deployment::exchange { 'mail':
+  certificate_friendly_name => 'mail.example.com',
+  services                  => ['IIS', 'SMTP'],
+}
+```
+
 #### Parameters
 
 The following parameters are available in the `win_acme::certificate` defined type:
@@ -600,6 +634,9 @@ The following parameters are available in the `win_acme::certificate` defined ty
 * [`ssl_port`](#-win_acme--certificate--ssl_port)
 * [`script`](#-win_acme--certificate--script)
 * [`script_parameters`](#-win_acme--certificate--script_parameters)
+* [`deployments`](#-win_acme--certificate--deployments)
+* [`pre_renewal_script`](#-win_acme--certificate--pre_renewal_script)
+* [`pre_renewal_script_parameters`](#-win_acme--certificate--pre_renewal_script_parameters)
 * [`renewal_days`](#-win_acme--certificate--renewal_days)
 * [`exec_timeout`](#-win_acme--certificate--exec_timeout)
 
@@ -975,6 +1012,50 @@ secrets in this string; let the script load them on the node.
 
 Default value: `undef`
 
+##### <a name="-win_acme--certificate--deployments"></a>`deployments`
+
+Data type: `Array[Win_acme::DeploymentRef]`
+
+Certificate deployments (`win_acme::deployment::*`
+instances, referenced as `<type>/<title>`) to run whenever
+this certificate is (re)issued - including by the daily
+scheduled `wacs.exe --renew` task, which Puppet cannot
+observe: win-acme's `script` installation plugin then
+invokes the deployment engine with the exact new
+thumbprint (`{CertThumbprint}`). Requires a store plugin
+with the private key (`certificatestore` or `userstore`)
+and is mutually exclusive with the legacy `script`
+installation (win-acme runs a single script; express
+custom scripts as `win_acme::deployment::script`
+instead). See docs/deployment.md.
+
+Default value: `[]`
+
+##### <a name="-win_acme--certificate--pre_renewal_script"></a>`pre_renewal_script`
+
+Data type: `Optional[String[1]]`
+
+Node-local script run by the certificate helper before
+`wacs.exe` is invoked - i.e. before Puppet-driven
+creation/renewal only. The daily scheduled renewal cannot
+run it (win-acme has no pre-issuance hook); use a
+deployment's `pre_hook` for the pre-switch step that does
+run on every path. Placeholders `{FriendlyName}`,
+`{CommonName}` and `{RenewalId}` are substituted in
+$pre_renewal_script_parameters. A non-zero exit aborts
+creation. Managed outside Puppet (path only).
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--pre_renewal_script_parameters"></a>`pre_renewal_script_parameters`
+
+Data type: `Optional[String[1]]`
+
+Parameters for $pre_renewal_script. Never put secrets in
+this string.
+
+Default value: `undef`
+
 ##### <a name="-win_acme--certificate--renewal_days"></a>`renewal_days`
 
 Data type: `Optional[Integer[0, 365]]`
@@ -996,6 +1077,1403 @@ Issuance involves ACME round-trips and DNS propagation, so the
 default is generous.
 
 Default value: `1200`
+
+### <a name="win_acme--deployment"></a>`win_acme::deployment`
+
+Generic certificate deployment (stores, exports, ACLs, hooks)
+
+#### Examples
+
+##### Copy a certificate to WebHosting with PFX/PEM exports and hooks
+
+```puppet
+win_acme::certificate { 'example.com':
+  source      => 'manual',
+  hosts       => ['example.com'],
+  deployments => ['generic/files'],
+}
+
+win_acme::deployment { 'files':
+  certificate_friendly_name => 'example.com',
+  stores                    => ['LocalMachine\\WebHosting'],
+  pfx_path                  => 'C:\\certificates\\pfx',
+  pfx_password              => Sensitive('change-me'),
+  pem_path                  => 'C:\\certificates\\pem',
+  key_acl_read              => ['NT AUTHORITY\\NETWORK SERVICE'],
+  pre_hook                  => 'C:\\win-acme\\hooks\\pre.ps1',
+  post_hook                 => 'C:\\win-acme\\hooks\\post.ps1',
+}
+```
+
+#### Parameters
+
+The following parameters are available in the `win_acme::deployment` defined type:
+
+* [`ensure`](#-win_acme--deployment--ensure)
+* [`certificate_friendly_name`](#-win_acme--deployment--certificate_friendly_name)
+* [`certificate_common_name`](#-win_acme--deployment--certificate_common_name)
+* [`certificate_thumbprint`](#-win_acme--deployment--certificate_thumbprint)
+* [`stores`](#-win_acme--deployment--stores)
+* [`key_acl_read`](#-win_acme--deployment--key_acl_read)
+* [`key_acl_fullcontrol`](#-win_acme--deployment--key_acl_fullcontrol)
+* [`pfx_path`](#-win_acme--deployment--pfx_path)
+* [`pfx_filename`](#-win_acme--deployment--pfx_filename)
+* [`pfx_password`](#-win_acme--deployment--pfx_password)
+* [`pem_path`](#-win_acme--deployment--pem_path)
+* [`pem_filename`](#-win_acme--deployment--pem_filename)
+* [`pem_password`](#-win_acme--deployment--pem_password)
+* [`pre_hook`](#-win_acme--deployment--pre_hook)
+* [`pre_hook_arguments`](#-win_acme--deployment--pre_hook_arguments)
+* [`post_hook`](#-win_acme--deployment--post_hook)
+* [`post_hook_arguments`](#-win_acme--deployment--post_hook_arguments)
+* [`exec_timeout`](#-win_acme--deployment--exec_timeout)
+
+##### <a name="-win_acme--deployment--ensure"></a>`ensure`
+
+Data type: `Enum['present', 'absent']`
+
+Whether the deployment exists (`present`, the default) or
+its Puppet state (manifest, applied marker, secret files)
+is removed (`absent`). Already-deployed certificates,
+exports and ACLs are left untouched.
+
+Default value: `'present'`
+
+##### <a name="-win_acme--deployment--certificate_friendly_name"></a>`certificate_friendly_name`
+
+Data type: `Optional[String[1]]`
+
+Win-acme friendly name of the certificate to deploy.
+Reference it the same way in `win_acme::certificate`
+(`deployments => ['generic/<title>']`) to also trigger
+this deployment from scheduled renewals.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--certificate_common_name"></a>`certificate_common_name`
+
+Data type: `Optional[String[1]]`
+
+Common name (CN) selector alternative to
+$certificate_friendly_name.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--certificate_thumbprint"></a>`certificate_thumbprint`
+
+Data type: `Optional[String[1]]`
+
+Explicit certificate thumbprint (40 hex characters) to
+deploy; takes precedence over friendly/common name.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--stores"></a>`stores`
+
+Data type: `Array[Win_acme::DeploymentStore]`
+
+Additional stores to copy the certificate (with private
+key) into: `LocalMachine\My`, `LocalMachine\WebHosting`
+and/or `CurrentUser\My`.
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--key_acl_read"></a>`key_acl_read`
+
+Data type: `Array[String[1]]`
+
+Principals granted read access to the private key in the
+source store and every target store copy.
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--key_acl_fullcontrol"></a>`key_acl_fullcontrol`
+
+Data type: `Array[String[1]]`
+
+Principals granted full control of the private key.
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--pfx_path"></a>`pfx_path`
+
+Data type: `Optional[Stdlib::Windowspath]`
+
+Directory for the `.pfx` export. Required with
+$pfx_filename/$pfx_password.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--pfx_filename"></a>`pfx_filename`
+
+Data type: `Optional[String[1]]`
+
+File name prefix for the `.pfx` export. Defaults to the
+certificate common name.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--pfx_password"></a>`pfx_password`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+Password for the `.pfx` export. Sensitive only (from
+Hiera-eyaml/Vault/ENC); written only as redacted file
+content, never in the manifest or reports.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--pem_path"></a>`pem_path`
+
+Data type: `Optional[Stdlib::Windowspath]`
+
+Directory for the `.pem` exports (`<name>-crt.pem`,
+`<name>-key.pem`, `<name>-chain.pem`,
+`<name>-chain-only.pem`). Required with
+$pem_filename/$pem_password.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--pem_filename"></a>`pem_filename`
+
+Data type: `Optional[String[1]]`
+
+File name prefix for the `.pem` exports. Defaults to the
+certificate common name.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--pem_password"></a>`pem_password`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+Password encrypting the PEM private key (PBES2). Sensitive,
+handled like $pfx_password. Omit for an unencrypted PKCS#8
+private key.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--pre_hook"></a>`pre_hook`
+
+Data type: `Optional[String[1]]`
+
+Node-local script run before any target changes, only when
+a deployment actually happens. See
+`files/deploy-hook-pre.example.ps1` for the contract.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--pre_hook_arguments"></a>`pre_hook_arguments`
+
+Data type: `Optional[String[1]]`
+
+Argument template for $pre_hook. Never put secrets in it;
+hooks read their own credentials from node-local files.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--post_hook"></a>`post_hook`
+
+Data type: `Optional[String[1]]`
+
+Node-local script run after all targets were updated, only
+when a deployment actually happens.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--post_hook_arguments"></a>`post_hook_arguments`
+
+Data type: `Optional[String[1]]`
+
+Argument template for $post_hook. Never put secrets in it.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--exec_timeout"></a>`exec_timeout`
+
+Data type: `Integer[1]`
+
+Timeout in seconds for the deployment engine exec.
+
+Default value: `900`
+
+### <a name="win_acme--deployment--exchange"></a>`win_acme::deployment::exchange`
+
+Exchange Server certificate deployment
+
+#### Examples
+
+##### Enable a renewed certificate for IIS and SMTP
+
+```puppet
+win_acme::certificate { 'mail.example.com':
+  source      => 'manual',
+  hosts       => ['mail.example.com'],
+  deployments => ['exchange/mail'],
+}
+
+win_acme::deployment::exchange { 'mail':
+  certificate_friendly_name => 'mail.example.com',
+  services                  => ['IIS', 'SMTP'],
+}
+```
+
+#### Parameters
+
+The following parameters are available in the `win_acme::deployment::exchange` defined type:
+
+* [`ensure`](#-win_acme--deployment--exchange--ensure)
+* [`certificate_friendly_name`](#-win_acme--deployment--exchange--certificate_friendly_name)
+* [`certificate_common_name`](#-win_acme--deployment--exchange--certificate_common_name)
+* [`certificate_thumbprint`](#-win_acme--deployment--exchange--certificate_thumbprint)
+* [`services`](#-win_acme--deployment--exchange--services)
+* [`server_name`](#-win_acme--deployment--exchange--server_name)
+* [`restart_services`](#-win_acme--deployment--exchange--restart_services)
+* [`stores`](#-win_acme--deployment--exchange--stores)
+* [`key_acl_read`](#-win_acme--deployment--exchange--key_acl_read)
+* [`key_acl_fullcontrol`](#-win_acme--deployment--exchange--key_acl_fullcontrol)
+* [`pfx_path`](#-win_acme--deployment--exchange--pfx_path)
+* [`pfx_filename`](#-win_acme--deployment--exchange--pfx_filename)
+* [`pfx_password`](#-win_acme--deployment--exchange--pfx_password)
+* [`pem_path`](#-win_acme--deployment--exchange--pem_path)
+* [`pem_filename`](#-win_acme--deployment--exchange--pem_filename)
+* [`pem_password`](#-win_acme--deployment--exchange--pem_password)
+* [`pre_hook`](#-win_acme--deployment--exchange--pre_hook)
+* [`pre_hook_arguments`](#-win_acme--deployment--exchange--pre_hook_arguments)
+* [`post_hook`](#-win_acme--deployment--exchange--post_hook)
+* [`post_hook_arguments`](#-win_acme--deployment--exchange--post_hook_arguments)
+* [`exec_timeout`](#-win_acme--deployment--exchange--exec_timeout)
+
+##### <a name="-win_acme--deployment--exchange--ensure"></a>`ensure`
+
+Data type: `Enum['present', 'absent']`
+
+Whether the deployment exists (`present`, the default) or
+its Puppet state is removed (`absent`). Exchange service
+assignments are left untouched on removal.
+
+Default value: `'present'`
+
+##### <a name="-win_acme--deployment--exchange--certificate_friendly_name"></a>`certificate_friendly_name`
+
+Data type: `Optional[String[1]]`
+
+Win-acme friendly name of the certificate to assign.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--exchange--certificate_common_name"></a>`certificate_common_name`
+
+Data type: `Optional[String[1]]`
+
+Common name (CN) selector alternative.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--exchange--certificate_thumbprint"></a>`certificate_thumbprint`
+
+Data type: `Optional[String[1]]`
+
+Explicit certificate thumbprint (40 hex characters).
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--exchange--services"></a>`services`
+
+Data type: `Array[Win_acme::ExchangeService, 1]`
+
+Exchange services to enable the certificate for
+(additive): `IIS`, `SMTP`, `POP`, `IMAP`, `UM`,
+`UMCallRouter`. Default `['IIS', 'SMTP']`.
+
+Default value: `['IIS', 'SMTP']`
+
+##### <a name="-win_acme--deployment--exchange--server_name"></a>`server_name`
+
+Data type: `Optional[String[1]]`
+
+Exchange server to target (`-Server`). `undef` (the
+default) uses the local server the cmdlets run on.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--exchange--restart_services"></a>`restart_services`
+
+Data type: `Boolean`
+
+Restart the MSExchangeTransport service after a change
+(default false). Enable-ExchangeCertificate for IIS
+already recycles what it must; enable this when SMTP
+must pick the certificate up immediately.
+
+Default value: `false`
+
+##### <a name="-win_acme--deployment--exchange--stores"></a>`stores`
+
+Data type: `Array[Win_acme::DeploymentStore]`
+
+Additional stores to copy the certificate into. Remember
+the engine always ensures `LocalMachine\My`.
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--exchange--key_acl_read"></a>`key_acl_read`
+
+Data type: `Array[String[1]]`
+
+Extra principals granted read access to the private key.
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--exchange--key_acl_fullcontrol"></a>`key_acl_fullcontrol`
+
+Data type: `Array[String[1]]`
+
+Principals granted full control of the private key.
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--exchange--pfx_path"></a>`pfx_path`
+
+Data type: `Optional[Stdlib::Windowspath]`
+
+Directory for an additional `.pfx` export. Required with
+$pfx_filename/$pfx_password.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--exchange--pfx_filename"></a>`pfx_filename`
+
+Data type: `Optional[String[1]]`
+
+File name prefix for the `.pfx` export.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--exchange--pfx_password"></a>`pfx_password`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+Password for the `.pfx` export. Sensitive only.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--exchange--pem_path"></a>`pem_path`
+
+Data type: `Optional[Stdlib::Windowspath]`
+
+Directory for additional `.pem` exports. Required with
+$pem_filename/$pem_password.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--exchange--pem_filename"></a>`pem_filename`
+
+Data type: `Optional[String[1]]`
+
+File name prefix for the `.pem` exports.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--exchange--pem_password"></a>`pem_password`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+Password encrypting the PEM private key. Sensitive only.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--exchange--pre_hook"></a>`pre_hook`
+
+Data type: `Optional[String[1]]`
+
+Node-local script run before any change (see generic
+deployment docs).
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--exchange--pre_hook_arguments"></a>`pre_hook_arguments`
+
+Data type: `Optional[String[1]]`
+
+Argument template for $pre_hook.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--exchange--post_hook"></a>`post_hook`
+
+Data type: `Optional[String[1]]`
+
+Node-local script run after a successful deployment.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--exchange--post_hook_arguments"></a>`post_hook_arguments`
+
+Data type: `Optional[String[1]]`
+
+Argument template for $post_hook.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--exchange--exec_timeout"></a>`exec_timeout`
+
+Data type: `Integer[1]`
+
+Timeout in seconds for the deployment engine exec.
+
+Default value: `900`
+
+### <a name="win_acme--deployment--iis"></a>`win_acme::deployment::iis`
+
+IIS HTTPS binding deployment
+
+#### Examples
+
+##### Bind example.com:443 on the Default Web Site with SNI
+
+```puppet
+win_acme::certificate { 'example.com':
+  source      => 'manual',
+  hosts       => ['example.com', 'www.example.com'],
+  deployments => ['iis/web'],
+}
+
+win_acme::deployment::iis { 'web':
+  certificate_friendly_name => 'example.com',
+  site_name                 => 'Default Web Site',
+  host_header               => 'example.com',
+  app_pool_name             => 'DefaultAppPool',
+}
+```
+
+#### Parameters
+
+The following parameters are available in the `win_acme::deployment::iis` defined type:
+
+* [`ensure`](#-win_acme--deployment--iis--ensure)
+* [`certificate_friendly_name`](#-win_acme--deployment--iis--certificate_friendly_name)
+* [`certificate_common_name`](#-win_acme--deployment--iis--certificate_common_name)
+* [`certificate_thumbprint`](#-win_acme--deployment--iis--certificate_thumbprint)
+* [`site_name`](#-win_acme--deployment--iis--site_name)
+* [`site_id`](#-win_acme--deployment--iis--site_id)
+* [`host_header`](#-win_acme--deployment--iis--host_header)
+* [`port`](#-win_acme--deployment--iis--port)
+* [`ip_address`](#-win_acme--deployment--iis--ip_address)
+* [`use_sni`](#-win_acme--deployment--iis--use_sni)
+* [`app_pool_name`](#-win_acme--deployment--iis--app_pool_name)
+* [`recycle_app_pool`](#-win_acme--deployment--iis--recycle_app_pool)
+* [`stores`](#-win_acme--deployment--iis--stores)
+* [`key_acl_read`](#-win_acme--deployment--iis--key_acl_read)
+* [`key_acl_fullcontrol`](#-win_acme--deployment--iis--key_acl_fullcontrol)
+* [`pfx_path`](#-win_acme--deployment--iis--pfx_path)
+* [`pfx_filename`](#-win_acme--deployment--iis--pfx_filename)
+* [`pfx_password`](#-win_acme--deployment--iis--pfx_password)
+* [`pem_path`](#-win_acme--deployment--iis--pem_path)
+* [`pem_filename`](#-win_acme--deployment--iis--pem_filename)
+* [`pem_password`](#-win_acme--deployment--iis--pem_password)
+* [`pre_hook`](#-win_acme--deployment--iis--pre_hook)
+* [`pre_hook_arguments`](#-win_acme--deployment--iis--pre_hook_arguments)
+* [`post_hook`](#-win_acme--deployment--iis--post_hook)
+* [`post_hook_arguments`](#-win_acme--deployment--iis--post_hook_arguments)
+* [`exec_timeout`](#-win_acme--deployment--iis--exec_timeout)
+
+##### <a name="-win_acme--deployment--iis--ensure"></a>`ensure`
+
+Data type: `Enum['present', 'absent']`
+
+Whether the deployment exists (`present`, the default) or
+its Puppet state is removed (`absent`). The IIS binding
+itself is left untouched on removal.
+
+Default value: `'present'`
+
+##### <a name="-win_acme--deployment--iis--certificate_friendly_name"></a>`certificate_friendly_name`
+
+Data type: `Optional[String[1]]`
+
+Win-acme friendly name of the certificate to bind.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--iis--certificate_common_name"></a>`certificate_common_name`
+
+Data type: `Optional[String[1]]`
+
+Common name (CN) selector alternative.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--iis--certificate_thumbprint"></a>`certificate_thumbprint`
+
+Data type: `Optional[String[1]]`
+
+Explicit certificate thumbprint (40 hex characters).
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--iis--site_name"></a>`site_name`
+
+Data type: `Optional[String[1]]`
+
+IIS site name owning the binding. Mutually exclusive with
+$site_id; exactly one of the two is required.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--iis--site_id"></a>`site_id`
+
+Data type: `Optional[Integer[1]]`
+
+IIS site identifier (numeric Id). Mutually exclusive with
+$site_name.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--iis--host_header"></a>`host_header`
+
+Data type: `String`
+
+Host header (SNI host name) of the binding; empty (the
+default) creates a catch-all binding for ip:port.
+
+Default value: `''`
+
+##### <a name="-win_acme--deployment--iis--port"></a>`port`
+
+Data type: `Integer[1, 65535]`
+
+HTTPS port of the binding. Default 443.
+
+Default value: `443`
+
+##### <a name="-win_acme--deployment--iis--ip_address"></a>`ip_address`
+
+Data type: `String[1]`
+
+IP address part of the binding information (`*` = all,
+the default - the usual choice with SNI).
+
+Default value: `'*'`
+
+##### <a name="-win_acme--deployment--iis--use_sni"></a>`use_sni`
+
+Data type: `Boolean`
+
+Whether to set sslFlags bit 1 (SNI). Default true. The
+Central Certificate Store flag (2) is deliberately not
+offered: with a central store http.sys selects by SNI
+store file name, not by thumbprint, so this deployment
+cannot express it (use win-acme's `centralssl` store and
+`iis` installation plugin instead).
+
+Default value: `true`
+
+##### <a name="-win_acme--deployment--iis--app_pool_name"></a>`app_pool_name`
+
+Data type: `Optional[String[1]]`
+
+Application pool whose identity additionally receives read
+access to the private key (resolved from the pool's
+processModel: virtual account SID for
+ApplicationPoolIdentity, configured user for SpecificUser,
+well-known service accounts otherwise).
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--iis--recycle_app_pool"></a>`recycle_app_pool`
+
+Data type: `Enum['never', 'on_change']`
+
+`on_change` recycles the app pool after the binding or key
+ACL actually changed; `never` (the default) leaves it
+running - binding thumbprint changes alone do not require
+a recycle.
+
+Default value: `'never'`
+
+##### <a name="-win_acme--deployment--iis--stores"></a>`stores`
+
+Data type: `Array[Win_acme::DeploymentStore]`
+
+Additional stores to copy the certificate into. Remember
+the engine always ensures `LocalMachine\WebHosting`.
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--iis--key_acl_read"></a>`key_acl_read`
+
+Data type: `Array[String[1]]`
+
+Extra principals granted read access to the private key.
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--iis--key_acl_fullcontrol"></a>`key_acl_fullcontrol`
+
+Data type: `Array[String[1]]`
+
+Principals granted full control of the private key.
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--iis--pfx_path"></a>`pfx_path`
+
+Data type: `Optional[Stdlib::Windowspath]`
+
+Directory for an additional `.pfx` export. Required with
+$pfx_filename/$pfx_password.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--iis--pfx_filename"></a>`pfx_filename`
+
+Data type: `Optional[String[1]]`
+
+File name prefix for the `.pfx` export.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--iis--pfx_password"></a>`pfx_password`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+Password for the `.pfx` export. Sensitive only.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--iis--pem_path"></a>`pem_path`
+
+Data type: `Optional[Stdlib::Windowspath]`
+
+Directory for additional `.pem` exports. Required with
+$pem_filename/$pem_password.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--iis--pem_filename"></a>`pem_filename`
+
+Data type: `Optional[String[1]]`
+
+File name prefix for the `.pem` exports.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--iis--pem_password"></a>`pem_password`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+Password encrypting the PEM private key. Sensitive only.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--iis--pre_hook"></a>`pre_hook`
+
+Data type: `Optional[String[1]]`
+
+Node-local script run before any change (see generic
+deployment docs).
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--iis--pre_hook_arguments"></a>`pre_hook_arguments`
+
+Data type: `Optional[String[1]]`
+
+Argument template for $pre_hook.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--iis--post_hook"></a>`post_hook`
+
+Data type: `Optional[String[1]]`
+
+Node-local script run after a successful deployment.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--iis--post_hook_arguments"></a>`post_hook_arguments`
+
+Data type: `Optional[String[1]]`
+
+Argument template for $post_hook.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--iis--exec_timeout"></a>`exec_timeout`
+
+Data type: `Integer[1]`
+
+Timeout in seconds for the deployment engine exec.
+
+Default value: `900`
+
+### <a name="win_acme--deployment--ldaps"></a>`win_acme::deployment::ldaps`
+
+LDAPS (AD DS) certificate deployment
+
+#### Examples
+
+##### LDAPS certificate for a domain controller
+
+```puppet
+win_acme::certificate { 'dc01.example.com':
+  source      => 'manual',
+  hosts       => ['dc01.example.com'],
+  deployments => ['ldaps/dc01'],
+}
+
+win_acme::deployment::ldaps { 'dc01':
+  certificate_friendly_name => 'dc01.example.com',
+  dns_name                  => 'dc01.example.com',
+}
+```
+
+#### Parameters
+
+The following parameters are available in the `win_acme::deployment::ldaps` defined type:
+
+* [`ensure`](#-win_acme--deployment--ldaps--ensure)
+* [`certificate_friendly_name`](#-win_acme--deployment--ldaps--certificate_friendly_name)
+* [`certificate_common_name`](#-win_acme--deployment--ldaps--certificate_common_name)
+* [`certificate_thumbprint`](#-win_acme--deployment--ldaps--certificate_thumbprint)
+* [`dns_name`](#-win_acme--deployment--ldaps--dns_name)
+* [`restart_ad_ds`](#-win_acme--deployment--ldaps--restart_ad_ds)
+* [`stores`](#-win_acme--deployment--ldaps--stores)
+* [`key_acl_read`](#-win_acme--deployment--ldaps--key_acl_read)
+* [`key_acl_fullcontrol`](#-win_acme--deployment--ldaps--key_acl_fullcontrol)
+* [`pfx_path`](#-win_acme--deployment--ldaps--pfx_path)
+* [`pfx_filename`](#-win_acme--deployment--ldaps--pfx_filename)
+* [`pfx_password`](#-win_acme--deployment--ldaps--pfx_password)
+* [`pem_path`](#-win_acme--deployment--ldaps--pem_path)
+* [`pem_filename`](#-win_acme--deployment--ldaps--pem_filename)
+* [`pem_password`](#-win_acme--deployment--ldaps--pem_password)
+* [`pre_hook`](#-win_acme--deployment--ldaps--pre_hook)
+* [`pre_hook_arguments`](#-win_acme--deployment--ldaps--pre_hook_arguments)
+* [`post_hook`](#-win_acme--deployment--ldaps--post_hook)
+* [`post_hook_arguments`](#-win_acme--deployment--ldaps--post_hook_arguments)
+* [`exec_timeout`](#-win_acme--deployment--ldaps--exec_timeout)
+
+##### <a name="-win_acme--deployment--ldaps--ensure"></a>`ensure`
+
+Data type: `Enum['present', 'absent']`
+
+Whether the deployment exists (`present`, the default) or
+its Puppet state is removed (`absent`). The installed
+certificate is left in the store on removal.
+
+Default value: `'present'`
+
+##### <a name="-win_acme--deployment--ldaps--certificate_friendly_name"></a>`certificate_friendly_name`
+
+Data type: `Optional[String[1]]`
+
+Win-acme friendly name of the certificate to install.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--ldaps--certificate_common_name"></a>`certificate_common_name`
+
+Data type: `Optional[String[1]]`
+
+Common name (CN) selector alternative.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--ldaps--certificate_thumbprint"></a>`certificate_thumbprint`
+
+Data type: `Optional[String[1]]`
+
+Explicit certificate thumbprint (40 hex characters).
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--ldaps--dns_name"></a>`dns_name`
+
+Data type: `String[1]`
+
+DNS name AD DS clients will use to reach this domain
+controller (typically its FQDN). The certificate must
+carry it as a SAN dNSName (and the CN should match it as
+well for older clients).
+
+##### <a name="-win_acme--deployment--ldaps--restart_ad_ds"></a>`restart_ad_ds`
+
+Data type: `Boolean`
+
+Restart the Active Directory Domain Services (NTDS)
+service after installing a changed certificate (default
+false - normally unnecessary; LSASS re-reads the store
+certificate on new connections).
+
+Default value: `false`
+
+##### <a name="-win_acme--deployment--ldaps--stores"></a>`stores`
+
+Data type: `Array[Win_acme::DeploymentStore]`
+
+Additional stores to copy the certificate into. Remember
+the engine always ensures `LocalMachine\My` (the only
+store AD DS reads for LDAPS).
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--ldaps--key_acl_read"></a>`key_acl_read`
+
+Data type: `Array[String[1]]`
+
+Extra principals granted read access to the private key
+(SYSTEM is always added by the engine for LDAPS).
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--ldaps--key_acl_fullcontrol"></a>`key_acl_fullcontrol`
+
+Data type: `Array[String[1]]`
+
+Principals granted full control of the private key.
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--ldaps--pfx_path"></a>`pfx_path`
+
+Data type: `Optional[Stdlib::Windowspath]`
+
+Directory for an additional `.pfx` export. Required with
+$pfx_filename/$pfx_password.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--ldaps--pfx_filename"></a>`pfx_filename`
+
+Data type: `Optional[String[1]]`
+
+File name prefix for the `.pfx` export.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--ldaps--pfx_password"></a>`pfx_password`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+Password for the `.pfx` export. Sensitive only.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--ldaps--pem_path"></a>`pem_path`
+
+Data type: `Optional[Stdlib::Windowspath]`
+
+Directory for additional `.pem` exports. Required with
+$pem_filename/$pem_password.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--ldaps--pem_filename"></a>`pem_filename`
+
+Data type: `Optional[String[1]]`
+
+File name prefix for the `.pem` exports.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--ldaps--pem_password"></a>`pem_password`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+Password encrypting the PEM private key. Sensitive only.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--ldaps--pre_hook"></a>`pre_hook`
+
+Data type: `Optional[String[1]]`
+
+Node-local script run before any change (see generic
+deployment docs).
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--ldaps--pre_hook_arguments"></a>`pre_hook_arguments`
+
+Data type: `Optional[String[1]]`
+
+Argument template for $pre_hook.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--ldaps--post_hook"></a>`post_hook`
+
+Data type: `Optional[String[1]]`
+
+Node-local script run after a successful deployment.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--ldaps--post_hook_arguments"></a>`post_hook_arguments`
+
+Data type: `Optional[String[1]]`
+
+Argument template for $post_hook.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--ldaps--exec_timeout"></a>`exec_timeout`
+
+Data type: `Integer[1]`
+
+Timeout in seconds for the deployment engine exec.
+
+Default value: `900`
+
+### <a name="win_acme--deployment--rds"></a>`win_acme::deployment::rds`
+
+Remote Desktop Services certificate deployment
+
+#### Examples
+
+##### Assign the gateway and web access roles
+
+```puppet
+win_acme::certificate { 'rds.example.com':
+  source      => 'manual',
+  hosts       => ['rds.example.com'],
+  deployments => ['rds/farm'],
+}
+
+win_acme::deployment::rds { 'farm':
+  certificate_friendly_name => 'rds.example.com',
+  roles                     => ['RDGateway', 'RDWebAccess'],
+}
+```
+
+#### Parameters
+
+The following parameters are available in the `win_acme::deployment::rds` defined type:
+
+* [`ensure`](#-win_acme--deployment--rds--ensure)
+* [`certificate_friendly_name`](#-win_acme--deployment--rds--certificate_friendly_name)
+* [`certificate_common_name`](#-win_acme--deployment--rds--certificate_common_name)
+* [`certificate_thumbprint`](#-win_acme--deployment--rds--certificate_thumbprint)
+* [`roles`](#-win_acme--deployment--rds--roles)
+* [`connection_broker`](#-win_acme--deployment--rds--connection_broker)
+* [`stores`](#-win_acme--deployment--rds--stores)
+* [`key_acl_read`](#-win_acme--deployment--rds--key_acl_read)
+* [`key_acl_fullcontrol`](#-win_acme--deployment--rds--key_acl_fullcontrol)
+* [`pfx_path`](#-win_acme--deployment--rds--pfx_path)
+* [`pfx_filename`](#-win_acme--deployment--rds--pfx_filename)
+* [`pfx_password`](#-win_acme--deployment--rds--pfx_password)
+* [`pem_path`](#-win_acme--deployment--rds--pem_path)
+* [`pem_filename`](#-win_acme--deployment--rds--pem_filename)
+* [`pem_password`](#-win_acme--deployment--rds--pem_password)
+* [`pre_hook`](#-win_acme--deployment--rds--pre_hook)
+* [`pre_hook_arguments`](#-win_acme--deployment--rds--pre_hook_arguments)
+* [`post_hook`](#-win_acme--deployment--rds--post_hook)
+* [`post_hook_arguments`](#-win_acme--deployment--rds--post_hook_arguments)
+* [`exec_timeout`](#-win_acme--deployment--rds--exec_timeout)
+
+##### <a name="-win_acme--deployment--rds--ensure"></a>`ensure`
+
+Data type: `Enum['present', 'absent']`
+
+Whether the deployment exists (`present`, the default) or
+its Puppet state is removed (`absent`). Role assignments
+are left untouched on removal.
+
+Default value: `'present'`
+
+##### <a name="-win_acme--deployment--rds--certificate_friendly_name"></a>`certificate_friendly_name`
+
+Data type: `Optional[String[1]]`
+
+Win-acme friendly name of the certificate to assign.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--rds--certificate_common_name"></a>`certificate_common_name`
+
+Data type: `Optional[String[1]]`
+
+Common name (CN) selector alternative.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--rds--certificate_thumbprint"></a>`certificate_thumbprint`
+
+Data type: `Optional[String[1]]`
+
+Explicit certificate thumbprint (40 hex characters).
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--rds--roles"></a>`roles`
+
+Data type: `Array[Win_acme::RdsRole, 1]`
+
+RDS roles to assign the certificate to:
+`RDGateway`, `RDWebAccess`, `RDRedirector`,
+`RDPublishing`.
+
+##### <a name="-win_acme--deployment--rds--connection_broker"></a>`connection_broker`
+
+Data type: `Optional[String[1]]`
+
+RD Connection Broker server FQDN (`-ConnectionBroker`)
+when the cmdlets run against a remote broker. `undef`
+(the default) uses the local computer.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--rds--stores"></a>`stores`
+
+Data type: `Array[Win_acme::DeploymentStore]`
+
+Additional stores to copy the certificate into. Remember
+the engine always ensures `LocalMachine\My`.
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--rds--key_acl_read"></a>`key_acl_read`
+
+Data type: `Array[String[1]]`
+
+Extra principals granted read access to the private key.
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--rds--key_acl_fullcontrol"></a>`key_acl_fullcontrol`
+
+Data type: `Array[String[1]]`
+
+Principals granted full control of the private key.
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--rds--pfx_path"></a>`pfx_path`
+
+Data type: `Optional[Stdlib::Windowspath]`
+
+Directory for an additional `.pfx` export. Required with
+$pfx_filename/$pfx_password.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--rds--pfx_filename"></a>`pfx_filename`
+
+Data type: `Optional[String[1]]`
+
+File name prefix for the `.pfx` export.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--rds--pfx_password"></a>`pfx_password`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+Password for the `.pfx` export. Sensitive only.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--rds--pem_path"></a>`pem_path`
+
+Data type: `Optional[Stdlib::Windowspath]`
+
+Directory for additional `.pem` exports. Required with
+$pem_filename/$pem_password.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--rds--pem_filename"></a>`pem_filename`
+
+Data type: `Optional[String[1]]`
+
+File name prefix for the `.pem` exports.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--rds--pem_password"></a>`pem_password`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+Password encrypting the PEM private key. Sensitive only.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--rds--pre_hook"></a>`pre_hook`
+
+Data type: `Optional[String[1]]`
+
+Node-local script run before any change (see generic
+deployment docs).
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--rds--pre_hook_arguments"></a>`pre_hook_arguments`
+
+Data type: `Optional[String[1]]`
+
+Argument template for $pre_hook.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--rds--post_hook"></a>`post_hook`
+
+Data type: `Optional[String[1]]`
+
+Node-local script run after a successful deployment.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--rds--post_hook_arguments"></a>`post_hook_arguments`
+
+Data type: `Optional[String[1]]`
+
+Argument template for $post_hook.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--rds--exec_timeout"></a>`exec_timeout`
+
+Data type: `Integer[1]`
+
+Timeout in seconds for the deployment engine exec.
+
+Default value: `900`
+
+### <a name="win_acme--deployment--script"></a>`win_acme::deployment::script`
+
+Custom-script certificate deployment (third-party apps)
+
+#### Examples
+
+##### Import a PFX into a third-party application
+
+```puppet
+win_acme::certificate { 'app.example.com':
+  source      => 'manual',
+  hosts       => ['app.example.com'],
+  deployments => ['script/app'],
+}
+
+win_acme::deployment::script { 'app':
+  certificate_friendly_name => 'app.example.com',
+  script                    => 'C:\\apps\\app\\import-cert.ps1',
+  script_arguments          => '-Thumbprint {Thumbprint} -Pfx {PfxPath} -CredentialDir {CredentialDir}',
+  pfx_path                  => 'C:\\apps\\app\\certs',
+  pfx_password              => Sensitive('change-me'),
+  credentials               => {
+    'api-token' => Sensitive('eyaml:...'),
+  },
+}
+```
+
+#### Parameters
+
+The following parameters are available in the `win_acme::deployment::script` defined type:
+
+* [`ensure`](#-win_acme--deployment--script--ensure)
+* [`certificate_friendly_name`](#-win_acme--deployment--script--certificate_friendly_name)
+* [`certificate_common_name`](#-win_acme--deployment--script--certificate_common_name)
+* [`certificate_thumbprint`](#-win_acme--deployment--script--certificate_thumbprint)
+* [`script`](#-win_acme--deployment--script--script)
+* [`script_arguments`](#-win_acme--deployment--script--script_arguments)
+* [`credentials`](#-win_acme--deployment--script--credentials)
+* [`stores`](#-win_acme--deployment--script--stores)
+* [`key_acl_read`](#-win_acme--deployment--script--key_acl_read)
+* [`key_acl_fullcontrol`](#-win_acme--deployment--script--key_acl_fullcontrol)
+* [`pfx_path`](#-win_acme--deployment--script--pfx_path)
+* [`pfx_filename`](#-win_acme--deployment--script--pfx_filename)
+* [`pfx_password`](#-win_acme--deployment--script--pfx_password)
+* [`pem_path`](#-win_acme--deployment--script--pem_path)
+* [`pem_filename`](#-win_acme--deployment--script--pem_filename)
+* [`pem_password`](#-win_acme--deployment--script--pem_password)
+* [`pre_hook`](#-win_acme--deployment--script--pre_hook)
+* [`pre_hook_arguments`](#-win_acme--deployment--script--pre_hook_arguments)
+* [`post_hook`](#-win_acme--deployment--script--post_hook)
+* [`post_hook_arguments`](#-win_acme--deployment--script--post_hook_arguments)
+* [`exec_timeout`](#-win_acme--deployment--script--exec_timeout)
+
+##### <a name="-win_acme--deployment--script--ensure"></a>`ensure`
+
+Data type: `Enum['present', 'absent']`
+
+Whether the deployment exists (`present`, the default) or
+its Puppet state (manifest, marker, secret/credential
+files) is removed (`absent`). The target application is
+left untouched on removal.
+
+Default value: `'present'`
+
+##### <a name="-win_acme--deployment--script--certificate_friendly_name"></a>`certificate_friendly_name`
+
+Data type: `Optional[String[1]]`
+
+Win-acme friendly name of the certificate to deploy.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--script--certificate_common_name"></a>`certificate_common_name`
+
+Data type: `Optional[String[1]]`
+
+Common name (CN) selector alternative.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--script--certificate_thumbprint"></a>`certificate_thumbprint`
+
+Data type: `Optional[String[1]]`
+
+Explicit certificate thumbprint (40 hex characters).
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--script--script"></a>`script`
+
+Data type: `String[1]`
+
+Node-local deployment script to run after the generic
+steps (PowerShell `.ps1` run via powershell.exe, anything
+else executed directly). Managed outside Puppet (path
+only) unless deployed by another part of the catalog.
+
+##### <a name="-win_acme--deployment--script--script_arguments"></a>`script_arguments`
+
+Data type: `String[1]`
+
+Argument template for $script, split on whitespace
+(quotes honoured) after placeholder substitution:
+`{Thumbprint}`, `{FriendlyName}`, `{CommonName}`,
+`{StorePath}`, `{DeploymentTitle}`, `{DeploymentKind}`,
+`{ManifestPath}`, `{PfxPath}`, `{PemPath}`,
+`{CredentialDir}`. Never put secrets in this string.
+
+Default value: `'{Thumbprint} {FriendlyName} {CommonName}'`
+
+##### <a name="-win_acme--deployment--script--credentials"></a>`credentials`
+
+Data type: `Hash[String[1], Sensitive[String[1]]]`
+
+Named credentials for the script, name => Sensitive
+value. Names must be usable file names (`[a-z0-9-]`).
+Values are never accepted as plain strings.
+
+Default value: `{}`
+
+##### <a name="-win_acme--deployment--script--stores"></a>`stores`
+
+Data type: `Array[Win_acme::DeploymentStore]`
+
+Stores to copy the certificate into before the script
+runs.
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--script--key_acl_read"></a>`key_acl_read`
+
+Data type: `Array[String[1]]`
+
+Principals granted read access to the private key.
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--script--key_acl_fullcontrol"></a>`key_acl_fullcontrol`
+
+Data type: `Array[String[1]]`
+
+Principals granted full control of the private key.
+
+Default value: `[]`
+
+##### <a name="-win_acme--deployment--script--pfx_path"></a>`pfx_path`
+
+Data type: `Optional[Stdlib::Windowspath]`
+
+Directory for a `.pfx` export (handed to the script via
+`{PfxPath}`). Required with $pfx_filename/$pfx_password.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--script--pfx_filename"></a>`pfx_filename`
+
+Data type: `Optional[String[1]]`
+
+File name prefix for the `.pfx` export.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--script--pfx_password"></a>`pfx_password`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+Password for the `.pfx` export. Sensitive only.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--script--pem_path"></a>`pem_path`
+
+Data type: `Optional[Stdlib::Windowspath]`
+
+Directory for `.pem` exports (`{PemPath}` directory).
+Required with $pem_filename/$pem_password.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--script--pem_filename"></a>`pem_filename`
+
+Data type: `Optional[String[1]]`
+
+File name prefix for the `.pem` exports.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--script--pem_password"></a>`pem_password`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+Password encrypting the PEM private key. Sensitive only.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--script--pre_hook"></a>`pre_hook`
+
+Data type: `Optional[String[1]]`
+
+Node-local script run before any change.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--script--pre_hook_arguments"></a>`pre_hook_arguments`
+
+Data type: `Optional[String[1]]`
+
+Argument template for $pre_hook.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--script--post_hook"></a>`post_hook`
+
+Data type: `Optional[String[1]]`
+
+Node-local script run after the script target succeeded.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--script--post_hook_arguments"></a>`post_hook_arguments`
+
+Data type: `Optional[String[1]]`
+
+Argument template for $post_hook.
+
+Default value: `undef`
+
+##### <a name="-win_acme--deployment--script--exec_timeout"></a>`exec_timeout`
+
+Data type: `Integer[1]`
+
+Timeout in seconds for the deployment engine exec.
+
+Default value: `900`
 
 ### <a name="win_acme--plugin--azure"></a>`win_acme::plugin::azure`
 
@@ -1570,6 +3048,29 @@ $rsa_key_bits / $ec_curve, not per-renewal arguments.
 
 Alias of `Enum['rsa', 'ec']`
 
+### <a name="Win_acme--DeploymentRef"></a>`Win_acme::DeploymentRef`
+
+Deployment reference used by win_acme::certificate's $deployments
+parameter: '<deployment-type>/<deployment-title>' such as
+'iis/web' or 'exchange/main'. The type selects the
+win_acme::deployment::<type> defined type and the title selects
+one instance of it. The generic framework deployment is
+referenced as 'generic/<title>'. See docs/deployment.md and
+docs/adr/0014-certificate-deployment.md.
+
+Alias of `Pattern['\A(generic|iis|exchange|rds|ldaps|script)/[A-Za-z0-9][A-Za-z0-9._-]*\z']`
+
+### <a name="Win_acme--DeploymentStore"></a>`Win_acme::DeploymentStore`
+
+Target Windows certificate store for a certificate deployment
+(win_acme::deployment::* $stores): the certificate (with private
+key) is copied there by the deployment engine. Only machine
+personal/web-hosting stores and the current-user personal store
+are valid deployment targets - trust stores (Root, TrustedPeople,
+CA) must never receive deployable leaf/host certificates.
+
+Alias of `Enum['LocalMachine\\My', 'LocalMachine\\WebHosting', 'CurrentUser\\My']`
+
 ### <a name="Win_acme--DnsProvider"></a>`Win_acme::DnsProvider`
 
 DNS provider reference used by win_acme::certificate's
@@ -1600,6 +3101,16 @@ RFC 5322 validation.
 
 Alias of `Pattern['\A[^@\s]+@[^@\s]+\.[^@\s]+\z']`
 
+### <a name="Win_acme--ExchangeService"></a>`Win_acme::ExchangeService`
+
+Exchange Server service a certificate can be enabled for with
+Enable-ExchangeCertificate -Services. Mirrors the cmdlet's
+AllowedServices values except Federation, which is managed
+through federation trusts (New-FederationTrust), never directly.
+See docs/deployment.md.
+
+Alias of `Enum['IIS', 'SMTP', 'POP', 'IMAP', 'UM', 'UMCallRouter']`
+
 ### <a name="Win_acme--Hostname"></a>`Win_acme::Hostname`
 
 DNS host name accepted in certificate host lists, including a
@@ -1620,6 +3131,14 @@ ovh-eu (https://eu.api.ovh.com/1.0), ovh-ca
 and the equivalent EU subsidiaries below.
 
 Alias of `Enum['ovh-eu', 'ovh-ca', 'ovh-us', 'ovh-au', 'ovh-sg', 'ovh-gb', 'ovh-de', 'ovh-ie', 'ovh-pl', 'ovh-pt', 'ovh-es', 'ovh-cz', 'ovh-fi', 'ovh-lt', 'ovh-ma', 'ovh-sn', 'ovh-tn']`
+
+### <a name="Win_acme--RdsRole"></a>`Win_acme::RdsRole`
+
+Remote Desktop Services role a certificate can be assigned to
+with Set-RDCertificate -Role (RDMgmt module). Mirrors the
+cmdlet's RDCertificateRole values. See docs/deployment.md.
+
+Alias of `Enum['RDGateway', 'RDWebAccess', 'RDRedirector', 'RDPublishing']`
 
 ### <a name="Win_acme--Source"></a>`Win_acme::Source`
 
@@ -1679,6 +3198,44 @@ GitHub release tag (v2.4.1) and the release asset name
 Alias of `Pattern['\A\d+\.\d+\.\d+\.\d+\z']`
 
 ## Tasks
+
+### <a name="deploy"></a>`deploy`
+
+Run the win-acme certificate deployment engine (win-acme-deploy.ps1) once: Test (change detection only), Apply (deploy one manifest when changed), or DeploySet (deploy a whole per-certificate set, as win-acme renewals do).
+
+**Supports noop?** false
+
+#### Parameters
+
+##### `enginepath`
+
+Data type: `String`
+
+Path to win-acme-deploy.ps1 deployed by Puppet.
+
+##### `manifestpath`
+
+Data type: `Optional[String[1]]`
+
+Deployment manifest JSON (required unless Mode=DeploySet).
+
+##### `setpath`
+
+Data type: `Optional[String[1]]`
+
+Per-certificate deployment set JSON - required with Mode=DeploySet.
+
+##### `thumbprint`
+
+Data type: `Optional[String[1]]`
+
+Optional explicit certificate thumbprint to deploy (as substituted by win-acme renewals).
+
+##### `mode`
+
+Data type: `Enum[Test, Apply, DeploySet]`
+
+Engine mode: Test, Apply or DeploySet.
 
 ### <a name="list"></a>`list`
 

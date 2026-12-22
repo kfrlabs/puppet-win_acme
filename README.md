@@ -29,7 +29,7 @@ but is written specifically for Windows and the win-acme plugin model.
 Windows-specific operations (archive extraction) use PowerShell, and
 Bolt tasks are provided for ad-hoc renewal operations.
 
-**Status: 0.4.0 — installation, configuration, certificates and DNS providers.**
+**Status: 0.5.0 — installation, configuration, certificates, DNS providers and certificate deployment.**
 This release installs a pinned win-acme release (idempotent,
 checksum-verified, upgradeable/downgradable by changing `$version`),
 manages `settings.json` (ACME server incl. Let's Encrypt
@@ -50,7 +50,13 @@ in command lines, logs or reports. See
 [ADR 0012](docs/adr/0012-certificate-resource-implementation.md),
 [ADR 0010](docs/adr/0010-install-idempotence-upgrade-scheduled-task.md),
 [docs/dns-providers.md](docs/dns-providers.md) and
-[Limitations](#limitations).
+[Limitations](#limitations). This release adds the generic
+deployment framework (`win_acme::deployment::*`): store
+copies, PFX/PEM exports and private-key ACLs plus modular
+IIS/Exchange/RDS/LDAPS/custom-script integrations, all
+change-triggered (including from scheduled renewals) -
+see [ADR 0014](docs/adr/0014-certificate-deployment.md)
+and [docs/deployment.md](docs/deployment.md).
 
 ## Setup
 
@@ -109,6 +115,16 @@ Module dependencies (see `metadata.json`):
 * Global private-key settings in `settings.json`
   (`rsa_key_bits`, `ec_curve`, `private_key_exportable`) apply to
   certificates issued after they change.
+* With `win_acme::deployment::*` resources: delivers
+  certificates to additional stores, PFX/PEM exports and
+  private-key ACLs, and to IIS bindings, Exchange services,
+  RDS roles, AD DS LDAPS or custom scripts - on Puppet runs
+  and after every scheduled renewal (via win-acme's script
+  installation plugin), but only when the certificate or
+  configuration changed. Desired state, pre/post hooks and
+  Sensitive export passwords live under
+  `<install_dir>\.puppet\deployments\` and
+  `<install_dir>\.puppet\secrets\deployments\`.
 * With `win_acme::plugin::*` providers: deploys the provider's
   win-acme plugin (separate-download ZIP, checksum-verified) next
   to `wacs.exe` where a native plugin exists, writes provider
@@ -226,6 +242,10 @@ bolt task run win_acme::renew friendlyname=example.com force=true --nodes <node>
 
 # List configured renewals
 bolt task run win_acme::list --nodes <node>
+
+# Deploy one certificate deployment now (or only test for changes)
+bolt task run win_acme::deploy manifestpath='C:\\Program Files\\win-acme\\.puppet\\deployments\\iis\\web.json' --nodes <node>
+bolt task run win_acme::deploy mode=Test manifestpath=... --nodes <node>
 ```
 
 ### Certificates
@@ -381,12 +401,64 @@ file-based and vault-based credential delivery. See
 `examples/certificate-dns-*.pp` and
 [docs/dns-providers.md](docs/dns-providers.md).
 
+### Deployments
+
+`win_acme::deployment::*` delivers a certificate to the
+places that consume it - additional stores, PFX/PEM
+exports, private-key ACLs, and service targets - only
+when the certificate or configuration changed. Services
+do not all consume certificates the same way, so each
+kind implements its own mechanism (details in
+[docs/deployment.md](docs/deployment.md)):
+
+| Kind | Mechanism |
+| --- | --- |
+| `win_acme::deployment` (generic) | store copies, PFX/PEM exports, key ACLs, pre/post hooks |
+| `win_acme::deployment::iis` | HTTPS binding thumbprint/store/SNI via ServerManager; app-pool key ACL; optional recycle on change |
+| `win_acme::deployment::exchange` | `Enable-ExchangeCertificate` for IIS/SMTP/POP/IMAP/UM (additive) |
+| `win_acme::deployment::rds` | `Set-RDCertificate` per role (RDGateway/RDWebAccess/RDRedirector/RDPublishing) |
+| `win_acme::deployment::ldaps` | `LocalMachine\My` + ServerAuth EKU/SAN verification for AD DS |
+| `win_acme::deployment::script` | node-local script (third-party apps) with file-based credentials |
+
+Reference deployments from the certificate so scheduled
+renewals redeploy them automatically with the exact new
+thumbprint (win-acme's script installation plugin invokes
+the deployment engine):
+
+```puppet
+include win_acme
+
+win_acme::certificate { 'mail.example.com':
+  source      => 'manual',
+  hosts       => ['mail.example.com'],
+  deployments => ['iis/web', 'exchange/mail'],
+}
+
+win_acme::deployment::iis { 'web':
+  certificate_friendly_name => 'mail.example.com',
+  site_name                 => 'Default Web Site',
+  host_header               => 'mail.example.com',
+  app_pool_name             => 'DefaultAppPool',
+}
+
+win_acme::deployment::exchange { 'mail':
+  certificate_friendly_name => 'mail.example.com',
+  services                  => ['IIS', 'SMTP'],
+}
+```
+
+Pre/post-deployment hooks run only on actual change;
+`pre_renewal_script` on `win_acme::certificate` runs
+before Puppet-driven creation. Export passwords are
+`Sensitive` only. See `examples/deployment-*.pp`.
+
 ## Reference
 
 * Auto-generated API reference: [REFERENCE.md](REFERENCE.md)
   (regenerate with `bundle exec rake strings:generate:reference`)
 * [Architecture overview](docs/architecture.md)
 * [DNS providers and authentication](docs/dns-providers.md)
+* [Certificate deployment](docs/deployment.md)
 * Architecture Decision Records: [docs/adr/](docs/adr/)
 
 ## Limitations
@@ -407,6 +479,14 @@ file-based and vault-based credential delivery. See
   explicit `$plugin_download_url`/`$plugin_checksum` overrides.
   The Azure KeyVault *store* plugin is likewise out of scope for
   the catalog.
+* Deployment integrations fail loudly when their platform
+  piece is missing (Exchange/RDS cmdlets, IIS) instead of
+  silently skipping - declare them only on hosts that run
+  the service. PEM private-key export needs an exportable
+  key reachable via .NET Framework or PowerShell 7; where
+  neither can access the key (observed for some EC CNG keys
+  on Server 2025) PEM deployment fails loudly while PFX
+  export keeps working. See docs/deployment.md.
 * Export-file freshness (`pfxfile`/`pemfiles`/`centralssl`) is
   checked by existence; expiry-based freshness is enforced for
   certificate-store certificates. Exports are refreshed by the
