@@ -180,4 +180,108 @@ describe 'win_acme' do
       its(:exit_status) { is_expected.to eq(0) }
     end
   end
+
+  # DNS-01 provider acceptance (opt-in): real issuance against the
+  # Let's Encrypt staging environment through each shipped
+  # provider. Requires a publicly delegated DNS zone controlled
+  # through the provider plus least-privilege credentials supplied
+  # via environment variables (the test harness injects them as
+  # Sensitive manifest values, exactly like production ENC/eyaml
+  # would; they are never written to the repository):
+  #   WIN_ACME_ACCEPTANCE_DNS=1
+  #   WIN_ACME_ACCEPTANCE_HOST=<fqdn in the delegated zone>
+  #   WIN_ACME_ACCEPTANCE_CLOUDFLARE_TOKEN=<zone dns edit + zone read token>
+  #   # or WIN_ACME_ACCEPTANCE_OVH_APP_KEY/_APP_SECRET/_CONSUMER_KEY (+ _OVH_ENDPOINT)
+  #   # or WIN_ACME_ACCEPTANCE_AZURE_SUBSCRIPTION_ID/_TENANT_ID/_CLIENT_ID/_CLIENT_SECRET
+  #   # or WIN_ACME_ACCEPTANCE_RFC2136_HOST/_KEY_NAME/_KEY_SECRET (+ _TSIG_ALGORITHM)
+  # The certificate (host + wildcard) must converge idempotently,
+  # the win-acme plugin DLL must be deployed, and neither the
+  # provider manifest nor the desired state may contain the
+  # credential. The shipped PowerShell logic tests (OVH script
+  # against a signature-verifying stub, DPAPI vault roundtrip,
+  # argv separation) live in spec/acceptance/support/ and run
+  # without any cloud credentials - see docs/dns-providers.md.
+  context 'with a DNS-01 provider certificate (opt-in)' do
+    before(:context) do
+      skip 'Set WIN_ACME_ACCEPTANCE_DNS=1 plus WIN_ACME_ACCEPTANCE_HOST and one provider credential set to run DNS-01 acceptance' unless ENV.fetch('WIN_ACME_ACCEPTANCE_DNS', nil) == '1' && ENV.fetch('WIN_ACME_ACCEPTANCE_HOST', nil)
+    end
+
+    let(:dns_manifests) do
+      host = ENV.fetch('WIN_ACME_ACCEPTANCE_HOST', nil)
+      cert = <<-PUPPET
+        win_acme::certificate { 'dns-staging':
+          source          => 'manual',
+          hosts           => ['#{host}', '*.#{host}'],
+          validation_mode => 'dns-01',
+          dns_provider    => 'PROVIDER_REF',
+          validation      => 'VALIDATION_PLUGIN',
+          emailaddress    => 'acme-admin@example.com',
+          accept_tos      => true,
+          acme_server     => 'letsencrypt-staging',
+          installations   => [],
+        }
+      PUPPET
+      provider_block = nil
+      provider_ref = nil
+      validation_plugin = nil
+      if ENV.fetch('WIN_ACME_ACCEPTANCE_CLOUDFLARE_TOKEN', nil)
+        provider_ref = 'cloudflare/prod'
+        validation_plugin = 'cloudflare'
+        provider_block = <<-PUPPET
+        win_acme::plugin::cloudflare { 'prod':
+          api_token => Sensitive('#{ENV.fetch('WIN_ACME_ACCEPTANCE_CLOUDFLARE_TOKEN', nil)}'),
+        }
+        PUPPET
+      elsif ENV.fetch('WIN_ACME_ACCEPTANCE_OVH_APP_KEY', nil)
+        provider_ref = 'ovh/prod'
+        validation_plugin = 'script'
+        provider_block = <<-PUPPET
+        win_acme::plugin::ovh { 'prod':
+          endpoint           => '#{ENV.fetch('WIN_ACME_ACCEPTANCE_OVH_ENDPOINT', 'ovh-eu')}',
+          application_key    => Sensitive('#{ENV.fetch('WIN_ACME_ACCEPTANCE_OVH_APP_KEY', nil)}'),
+          application_secret => Sensitive('#{ENV.fetch('WIN_ACME_ACCEPTANCE_OVH_APP_SECRET', nil)}'),
+          consumer_key       => Sensitive('#{ENV.fetch('WIN_ACME_ACCEPTANCE_OVH_CONSUMER_KEY', nil)}'),
+        }
+        PUPPET
+      elsif ENV.fetch('WIN_ACME_ACCEPTANCE_AZURE_CLIENT_SECRET', nil)
+        provider_ref = 'azure/prod'
+        validation_plugin = 'azure'
+        provider_block = <<-PUPPET
+        win_acme::plugin::azure { 'prod':
+          subscription_id => '#{ENV.fetch('WIN_ACME_ACCEPTANCE_AZURE_SUBSCRIPTION_ID', nil)}',
+          tenant_id       => '#{ENV.fetch('WIN_ACME_ACCEPTANCE_AZURE_TENANT_ID', nil)}',
+          client_id       => '#{ENV.fetch('WIN_ACME_ACCEPTANCE_AZURE_CLIENT_ID', nil)}',
+          client_secret   => Sensitive('#{ENV.fetch('WIN_ACME_ACCEPTANCE_AZURE_CLIENT_SECRET', nil)}'),
+        }
+        PUPPET
+      elsif ENV.fetch('WIN_ACME_ACCEPTANCE_RFC2136_KEY_SECRET', nil)
+        provider_ref = 'rfc2136/internal'
+        validation_plugin = 'rfc2136'
+        provider_block = <<-PUPPET
+        win_acme::plugin::rfc2136 { 'internal':
+          server_host     => '#{ENV.fetch('WIN_ACME_ACCEPTANCE_RFC2136_HOST', nil)}',
+          tsig_key_name   => '#{ENV.fetch('WIN_ACME_ACCEPTANCE_RFC2136_KEY_NAME', nil)}',
+          tsig_key_secret => Sensitive('#{ENV.fetch('WIN_ACME_ACCEPTANCE_RFC2136_KEY_SECRET', nil)}'),
+        }
+        PUPPET
+      end
+      resolved_cert = cert.gsub('PROVIDER_REF', provider_ref.to_s).gsub('VALIDATION_PLUGIN', validation_plugin.to_s)
+      "include win_acme\n#{provider_block}#{resolved_cert}"
+    end
+
+    it_behaves_like 'an idempotent resource' do
+      let(:manifest) { dns_manifests }
+    end
+
+    describe file('C:\\Program Files\\win-acme\\.puppet\\certificates\\dns-staging.json') do
+      it { is_expected.to be_file }
+      its(:content) { is_expected.to include('"dns_provider"') }
+      its(:content) { is_expected.to include('manifest_path') }
+      its(:content) { is_expected.not_to match(%r{cloudflareapitoken"\s*:\s*"(?!vault://)}) }
+    end
+
+    describe file('C:\\Program Files\\win-acme\\.puppet\\secrets\\win-acme-secrets.json') do
+      it { is_expected.to be_file }
+    end
+  end
 end

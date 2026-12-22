@@ -27,3 +27,35 @@ win_acme::releases:
     arm64:
       url: 'https://github.com/win-acme/win-acme/releases/download/v2.2.9.1701/win-acme.v2.2.9.1701.arm64.pluggable.zip'
       checksum: '56126518f2f8d735421d8da8d125a1ffc100388d4b43c0329f9a5e71de0a5872'
+# Separate-download DNS validation plugins (win-acme "pluggable"
+# model): one ZIP per provider and win-acme version, architecture
+# independent, extracted next to wacs.exe by the matching
+# win_acme::plugin::<provider> defined type. The 2.4.1 SHA-256
+# digests are the GitHub API published digests; the 2.2.9 digests
+# were computed locally from the official release assets (the
+# GitHub API carries no digest for pre-2.4 releases), exactly like
+# the main release table above. A provider whose version is not
+# listed here can still be deployed with explicit
+# $plugin_download_url + $plugin_checksum. See
+# docs/adr/0013-dns-providers.md.
+win_acme::plugin_releases:
+  2.4.1.2444:
+    cloudflare:
+      url: 'https://github.com/win-acme/win-acme/releases/download/v2.4.1/plugin.validation.dns.cloudflare.v2.4.1.2444.zip'
+      checksum: 'a077c43537711a795d444494c5396f9bbbbac70a252fdfe2d978483a1cdc9c10'
+    azure:
+      url: 'https://github.com/win-acme/win-acme/releases/download/v2.4.1/plugin.validation.dns.azure.v2.4.1.2444.zip'
+      checksum: '33402631f0a400eaf183c1a6b8d6fd9197a61b532e2d97799d087f619e56781b'
+    rfc2136:
+      url: 'https://github.com/win-acme/win-acme/releases/download/v2.4.1/plugin.validation.dns.rfc2136.v2.4.1.2444.zip'
+      checksum: 'e8363d283353c3e7c93a6458181524575b0953b1bc77749bf6874abb17eae872'
+  2.2.9.1701:
+    cloudflare:
+      url: 'https://github.com/win-acme/win-acme/releases/download/v2.2.9.1701/plugin.validation.dns.cloudflare.v2.2.9.1701.zip'
+      checksum: '3261c9334af67aa380c0479a5be43e60be46b4282cdd51c81db0ce4ace838ca2'
+    azure:
+      url: 'https://github.com/win-acme/win-acme/releases/download/v2.2.9.1701/plugin.validation.dns.azure.v2.2.9.1701.zip'
+      checksum: '7e0f16f5e1c35c1afe1eec9eecd8f9a488c5956e6e917b4215fa473518801448'
+    rfc2136:
+      url: 'https://github.com/win-acme/win-acme/releases/download/v2.2.9.1701/plugin.validation.dns.rfc2136.v2.2.9.1701.zip'
+      checksum: '9b89af836c0b8135d6964f710755d21340eb18ca1afc65ebbf7c006f8b3bb4d0'

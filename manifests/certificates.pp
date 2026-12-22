@@ -19,6 +19,14 @@ class win_acme::certificates {
   $state_dir = "${support_dir}\\certificates"
   $secret_dir = "${support_dir}\\secrets"
   $wrapper_path = "${support_dir}\\win-acme-certificate.ps1"
+  # win-acme's own secret vault file (Secrets.Json.FilePath in
+  # settings.json, managed by win_acme::config from the same path
+  # formula). The certificate helper materializes DNS provider
+  # credentials here DPAPI-encrypted; renewals then reference them
+  # as vault://json/<key> and never see plain values. Keeping the
+  # vault inside the (administrator-only) install directory makes
+  # its ACL the trust boundary. See docs/adr/0013-dns-providers.md.
+  $secrets_json_path = "${secret_dir}\\win-acme-secrets.json"
 
   file { $support_dir:
     ensure => directory,

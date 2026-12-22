@@ -171,7 +171,42 @@
 #   Whether to manage `settings.json` in $install_dir. Set to `false`
 #   to leave an existing (possibly hand-maintained) `settings.json`
 #   completely untouched; upgrades still replace program files from
-#   the release ZIP, which contains no `settings.json`.
+#   the release ZIP, which contains no `settings.json`. DNS
+#   providers (`win_acme::plugin::*` referenced from a certificate
+#   via `$dns_provider`) require the managed settings, because the
+#   managed file pins win-acme's secret-vault location
+#   (`Secrets.Json.FilePath`) and DPAPI encryption
+#   (`Security.EncryptConfig`); certificates using them fail
+#   compilation with `manage_config => false`.
+# @param dns_prevalidate
+#   Whether win-acme pre-validates DNS-01 challenge records
+#   (`Validation.PreValidateDns`): after creating the TXT records
+#   it polls the authoritative nameservers until the expected
+#   values are visible before asking the ACME server to validate.
+#   Upstream default `true`.
+# @param dns_prevalidate_retry_count
+#   How many times win-acme retries that pre-validation
+#   (`Validation.PreValidateDnsRetryCount`) before proceeding
+#   anyway. Upstream 2.4.x default is 10. Raise it for slow
+#   propagators (secondary DNS, long TTLs on delegated zones).
+# @param dns_prevalidate_retry_interval
+#   Seconds between pre-validation retries
+#   (`Validation.PreValidateDnsRetryInterval`). Upstream default
+#   is 30. Together with the retry count this bounds the
+#   propagation wait at roughly count × interval seconds (plus
+#   query time); keep it comfortably below the per-certificate
+#   `exec_timeout`.
+# @param dns_servers
+#   DNS servers win-acme queries during pre-validation
+#   (`Validation.DnsServers`); it still discovers the authoritative
+#   nameservers through them. Default `['[System]']` (the system
+#   resolvers). Set explicit public resolvers when split-horizon
+#   DNS would otherwise hide public challenge records.
+# @param script_timeout
+#   Timeout in seconds for DNS/installation scripts run by
+#   win-acme (`Script.Timeout`, upstream default 600) - the budget
+#   a script provider's create/delete calls (including any
+#   `$propagation_delay_seconds` wait) must fit into.
 #
 class win_acme (
   Enum['present', 'absent'] $ensure = 'present',
@@ -195,6 +230,11 @@ class win_acme (
   Pattern['\A([01]\d|2[0-3]):[0-5]\d\z'] $scheduled_task_time = '09:00',
   Boolean $manage_install = true,
   Boolean $manage_config = true,
+  Boolean $dns_prevalidate = true,
+  Integer[0, 100] $dns_prevalidate_retry_count = 10,
+  Integer[0, 3600] $dns_prevalidate_retry_interval = 30,
+  Array[String[1], 1] $dns_servers = ['[System]'],
+  Integer[1, 86400] $script_timeout = 600,
 ) {
   if $facts['os']['family'] != 'Windows' {
     fail("win_acme only supports Windows (got os.family=${facts['os']['family']})")

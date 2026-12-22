@@ -50,5 +50,22 @@
     "Email": {
       "ReceiverAddresses": <%= $notification_receivers_json %>
     }
+  },
+  "Security": {
+    "EncryptConfig": true
+  },
+  "Validation": {
+    "PreValidateDns": <%= $dns_prevalidate %>,
+    "PreValidateDnsRetryCount": <%= $dns_prevalidate_retry_count %>,
+    "PreValidateDnsRetryInterval": <%= $dns_prevalidate_retry_interval %>,
+    "DnsServers": <%= $dns_servers_json %>
+  },
+  "Script": {
+    "Timeout": <%= $script_timeout %>
+  },
+  "Secrets": {
+    "Json": {
+      "FilePath": <%= $secrets_json_path_json %>
+    }
   }
 }

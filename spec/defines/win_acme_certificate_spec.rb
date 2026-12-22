@@ -110,6 +110,8 @@ describe 'win_acme::certificate' do
         'renewal_days' => 55,
         'client_name' => 'win-acme',
         'wacs_exe' => 'C:\\Program Files\\win-acme\\wacs.exe',
+        'secrets_json_path' => 'C:\\Program Files\\win-acme\\.puppet\\secrets\\win-acme-secrets.json',
+        'dns_provider' => nil,
       )
     }
 
@@ -605,5 +607,169 @@ describe 'win_acme::certificate' do
     let(:params) { { source: 'manual', hosts: ['example.com'] } }
 
     it { is_expected.to compile.and_raise_error(%r{not a usable win-acme friendly name}) }
+  end
+
+  context 'with a Cloudflare dns_provider and a wildcard' do
+    let(:pre_condition) do
+      <<-PUPPET
+      include win_acme
+      win_acme::plugin::cloudflare { 'prod':
+        api_token => Sensitive('cf-provider-token'),
+      }
+      PUPPET
+    end
+    let(:params) do
+      {
+        source: 'manual',
+        hosts: ['example.com', '*.example.com'],
+        validation: 'cloudflare',
+        validation_mode: 'dns-01',
+        dns_provider: 'cloudflare/prod',
+        installations: [],
+      }
+    end
+
+    it { is_expected.to compile.with_all_deps }
+
+    it 'records only the provider reference (no credential) in the desired state' do
+      state = desired_state
+      expect(state['dns_provider']).to eq(
+        'type' => 'cloudflare',
+        'title' => 'prod',
+        'manifest_path' => 'C:\\Program Files\\win-acme\\.puppet\\plugins\\cloudflare\\prod.json',
+      )
+      expect(state['validation']).to eq('cloudflare')
+      expect(state['validation_mode']).to eq('dns-01')
+      expect(catalogue.resource('file', state_file)[:content]).not_to include('cf-provider-token')
+    end
+
+    it 'orders the create exec after the provider manifest' do
+      is_expected.to contain_exec(create_exec).that_requires(
+        'File[C:\\Program Files\\win-acme\\.puppet\\plugins\\cloudflare\\prod.json]',
+      )
+    end
+
+    it 'keeps the provider token out of the exec command and guard' do
+      exec_resource = catalogue.resource('exec', create_exec)
+      expect(exec_resource[:command]).not_to include('cf-provider-token')
+      expect(exec_resource[:unless]).not_to include('cf-provider-token')
+    end
+  end
+
+  context 'with an rfc2136 dns_provider' do
+    let(:pre_condition) do
+      <<-PUPPET
+      include win_acme
+      win_acme::plugin::rfc2136 { 'internal':
+        server_host     => 'ns1.internal.example.com',
+        tsig_key_name   => 'win-acme-prod',
+        tsig_key_secret => Sensitive('dGVzdC1zZWNyZXQ='),
+      }
+      PUPPET
+    end
+    let(:params) do
+      {
+        source: 'manual',
+        hosts: ['example.com', '*.example.com'],
+        validation: 'rfc2136',
+        validation_mode: 'dns-01',
+        dns_provider: 'rfc2136/internal',
+        installations: [],
+      }
+    end
+
+    it { is_expected.to compile.with_all_deps }
+    it { expect(desired_state['dns_provider']['type']).to eq('rfc2136') }
+  end
+
+  context 'with a dns_provider but a mismatched validation plugin' do
+    let(:params) do
+      {
+        source: 'manual',
+        hosts: ['example.com'],
+        validation: 'azure',
+        validation_mode: 'dns-01',
+        dns_provider: 'cloudflare/prod',
+      }
+    end
+
+    it { is_expected.to compile.and_raise_error(%r{uses the 'cloudflare' validation plugin}) }
+  end
+
+  context 'with a dns_provider but http-01 validation mode' do
+    let(:params) do
+      {
+        source: 'manual',
+        hosts: ['example.com'],
+        validation: 'selfhosting',
+        dns_provider: 'ovh/prod',
+      }
+    end
+
+    it { is_expected.to compile.and_raise_error(%r{validates through DNS-01}) }
+  end
+
+  context 'with a dns_provider and a provider-owned validation option' do
+    let(:params) do
+      {
+        source: 'manual',
+        hosts: ['example.com'],
+        validation: 'script',
+        validation_mode: 'dns-01',
+        dns_provider: 'ovh/prod',
+        validation_options: { 'dnsscript' => 'C:\\win-acme\\dns.ps1' },
+      }
+    end
+
+    it { is_expected.to compile.and_raise_error(%r{are owned by \$dns_provider}) }
+  end
+
+  context 'with a dns_provider referencing an undeclared provider' do
+    let(:params) do
+      {
+        source: 'manual',
+        hosts: ['example.com'],
+        validation: 'cloudflare',
+        validation_mode: 'dns-01',
+        dns_provider: 'cloudflare/prod',
+      }
+    end
+
+    it { is_expected.to compile.and_raise_error(%r{Could not find resource 'File\[.*prod\.json\]'}) }
+  end
+
+  context 'with a dns_provider and manage_config false' do
+    let(:pre_condition) do
+      <<-PUPPET
+      class { 'win_acme':
+        manage_config => false,
+      }
+      PUPPET
+    end
+    let(:params) do
+      {
+        source: 'manual',
+        hosts: ['example.com'],
+        validation: 'cloudflare',
+        validation_mode: 'dns-01',
+        dns_provider: 'cloudflare/prod',
+      }
+    end
+
+    it { is_expected.to compile.and_raise_error(%r{requires the managed settings\.json}) }
+  end
+
+  context 'with a malformed dns_provider reference' do
+    let(:params) do
+      {
+        source: 'manual',
+        hosts: ['example.com'],
+        validation: 'cloudflare',
+        validation_mode: 'dns-01',
+        dns_provider: 'cloudflare',
+      }
+    end
+
+    it { is_expected.to compile.and_raise_error(%r{Win_acme::DnsProvider}) }
   end
 end

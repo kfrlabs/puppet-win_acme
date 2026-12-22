@@ -15,21 +15,37 @@
 * `win_acme::certificates`: Deploys the win-acme certificate helper (private)
 * `win_acme::config`: Manages the win-acme settings.json configuration file
 * `win_acme::install`: Installs win-acme from the upstream release archive
+* `win_acme::plugins`: Deploys the DNS plugin support directories and shipped scripts (private)
 
 ### Defined types
 
+#### Public Defined types
+
 * [`win_acme::certificate`](#win_acme--certificate): Requests and manages an ACME certificate via win-acme
+* [`win_acme::plugin::azure`](#win_acme--plugin--azure): Azure DNS provider account for win-acme
+* [`win_acme::plugin::cloudflare`](#win_acme--plugin--cloudflare): Cloudflare DNS-01 provider account for win-acme
+* [`win_acme::plugin::ovh`](#win_acme--plugin--ovh): OVH DNS-01 provider account for win-acme (script based)
+* [`win_acme::plugin::rfc2136`](#win_acme--plugin--rfc2136): RFC2136 (dynamic DNS update) provider account for win-acme
+* [`win_acme::plugin::script`](#win_acme--plugin--script): Custom DNS-01 script provider for win-acme
+
+#### Private Defined types
+
+* `win_acme::plugin::package`: Deploys one separate-download win-acme DNS plugin ZIP (private)
 
 ### Data types
 
 * [`Win_acme::Arch`](#Win_acme--Arch): CPU architecture of the win-acme release asset to install. Matches the architecture suffixes used by upstream win-acme release assets: win-ac
+* [`Win_acme::AzureEnvironment`](#Win_acme--AzureEnvironment): Azure environment accepted by the Azure DNS validation plugin (--azureenvironment): the well-known Azure clouds, or a custom Azure Resource M
 * [`Win_acme::Checksum`](#Win_acme--Checksum): SHA-256 checksum (hexadecimal) of a win-acme release asset. The archive resource verifies the downloaded ZIP against this digest before extra
 * [`Win_acme::CsrPlugin`](#Win_acme--CsrPlugin): CSR plugin used by a win-acme renewal to generate the key pair and certificate signing request. Mirrors the wacs --csr CLI argument. Key size
+* [`Win_acme::DnsProvider`](#Win_acme--DnsProvider): DNS provider reference used by win_acme::certificate's $dns_provider parameter: '<provider-type>/<provider-title>' such as 'cloudflare/prod'
 * [`Win_acme::DownloadUrl`](#Win_acme--DownloadUrl): Download URL for a win-acme release asset. Only TLS-protected transports are accepted: `https://` for artifact mirrors (and the official GitH
 * [`Win_acme::Email`](#Win_acme--Email): Email address accepted for win-acme contact/notification settings. Deliberately a pragmatic shape check (local@domain.tld), not a full RFC 53
 * [`Win_acme::Hostname`](#Win_acme--Hostname): DNS host name accepted in certificate host lists, including a leading wildcard label (`*.example.com`) for wildcard certificates. Deliberatel
+* [`Win_acme::OvhEndpoint`](#Win_acme--OvhEndpoint): OVH API endpoint (region) used by the OVH DNS script provider. Maps to the region base URLs documented by OVH: ovh-eu (https://eu.api.ovh.com
 * [`Win_acme::Source`](#Win_acme--Source): Source plugin used by a win-acme renewal to enumerate the hosts that a certificate is requested for. Mirrors the wacs --source CLI argument.
 * [`Win_acme::StorePlugin`](#Win_acme--StorePlugin): Store plugin used by a win-acme renewal to save the issued certificate. Mirrors the wacs --store CLI argument; several plugins may be combine
+* [`Win_acme::TsigAlgorithm`](#Win_acme--TsigAlgorithm): TSIG HMAC algorithm accepted by the RFC2136 DNS validation plugin (--tsigkeyalgorithm). win-acme falls back to md5 when the value cannot be p
 * [`Win_acme::Validation`](#Win_acme--Validation): Validation plugin used by a win-acme renewal to prove control over the requested host names. Mirrors the wacs --validation CLI argument. The
 * [`Win_acme::Version`](#Win_acme--Version): Full win-acme build version, including the upstream build number (for example 2.4.1.2444). This is the <version> component of both the GitHub
 
@@ -113,6 +129,11 @@ The following parameters are available in the `win_acme` class:
 * [`scheduled_task_time`](#-win_acme--scheduled_task_time)
 * [`manage_install`](#-win_acme--manage_install)
 * [`manage_config`](#-win_acme--manage_config)
+* [`dns_prevalidate`](#-win_acme--dns_prevalidate)
+* [`dns_prevalidate_retry_count`](#-win_acme--dns_prevalidate_retry_count)
+* [`dns_prevalidate_retry_interval`](#-win_acme--dns_prevalidate_retry_interval)
+* [`dns_servers`](#-win_acme--dns_servers)
+* [`script_timeout`](#-win_acme--script_timeout)
 
 ##### <a name="-win_acme--ensure"></a>`ensure`
 
@@ -362,9 +383,74 @@ Data type: `Boolean`
 Whether to manage `settings.json` in $install_dir. Set to `false`
 to leave an existing (possibly hand-maintained) `settings.json`
 completely untouched; upgrades still replace program files from
-the release ZIP, which contains no `settings.json`.
+the release ZIP, which contains no `settings.json`. DNS
+providers (`win_acme::plugin::*` referenced from a certificate
+via `$dns_provider`) require the managed settings, because the
+managed file pins win-acme's secret-vault location
+(`Secrets.Json.FilePath`) and DPAPI encryption
+(`Security.EncryptConfig`); certificates using them fail
+compilation with `manage_config => false`.
 
 Default value: `true`
+
+##### <a name="-win_acme--dns_prevalidate"></a>`dns_prevalidate`
+
+Data type: `Boolean`
+
+Whether win-acme pre-validates DNS-01 challenge records
+(`Validation.PreValidateDns`): after creating the TXT records
+it polls the authoritative nameservers until the expected
+values are visible before asking the ACME server to validate.
+Upstream default `true`.
+
+Default value: `true`
+
+##### <a name="-win_acme--dns_prevalidate_retry_count"></a>`dns_prevalidate_retry_count`
+
+Data type: `Integer[0, 100]`
+
+How many times win-acme retries that pre-validation
+(`Validation.PreValidateDnsRetryCount`) before proceeding
+anyway. Upstream 2.4.x default is 10. Raise it for slow
+propagators (secondary DNS, long TTLs on delegated zones).
+
+Default value: `10`
+
+##### <a name="-win_acme--dns_prevalidate_retry_interval"></a>`dns_prevalidate_retry_interval`
+
+Data type: `Integer[0, 3600]`
+
+Seconds between pre-validation retries
+(`Validation.PreValidateDnsRetryInterval`). Upstream default
+is 30. Together with the retry count this bounds the
+propagation wait at roughly count × interval seconds (plus
+query time); keep it comfortably below the per-certificate
+`exec_timeout`.
+
+Default value: `30`
+
+##### <a name="-win_acme--dns_servers"></a>`dns_servers`
+
+Data type: `Array[String[1], 1]`
+
+DNS servers win-acme queries during pre-validation
+(`Validation.DnsServers`); it still discovers the authoritative
+nameservers through them. Default `['[System]']` (the system
+resolvers). Set explicit public resolvers when split-horizon
+DNS would otherwise hide public challenge records.
+
+Default value: `['[System]']`
+
+##### <a name="-win_acme--script_timeout"></a>`script_timeout`
+
+Data type: `Integer[1, 86400]`
+
+Timeout in seconds for DNS/installation scripts run by
+win-acme (`Script.Timeout`, upstream default 600) - the budget
+a script provider's create/delete calls (including any
+`$propagation_delay_seconds` wait) must fit into.
+
+Default value: `600`
 
 ## Defined types
 
@@ -406,6 +492,23 @@ win_acme::certificate { 'example.com':
   validation_options => {
     'dnsscript' => 'C:\\win-acme\\dns.cmd',
   },
+  installations   => [],
+}
+```
+
+##### DNS-01 wildcard with a Cloudflare provider account
+
+```puppet
+win_acme::plugin::cloudflare { 'prod':
+  api_token => Sensitive('eyaml:...'), # from ENC/Hiera, not literally
+}
+
+win_acme::certificate { 'example.com':
+  source          => 'manual',
+  hosts           => ['example.com', '*.example.com'],
+  validation      => 'cloudflare',
+  validation_mode => 'dns-01',
+  dns_provider    => 'cloudflare/prod',
   installations   => [],
 }
 ```
@@ -477,6 +580,7 @@ The following parameters are available in the `win_acme::certificate` defined ty
 * [`csr_file`](#-win_acme--certificate--csr_file)
 * [`pk_file`](#-win_acme--certificate--pk_file)
 * [`validation_options`](#-win_acme--certificate--validation_options)
+* [`dns_provider`](#-win_acme--certificate--dns_provider)
 * [`csr_plugin`](#-win_acme--certificate--csr_plugin)
 * [`ocsp_must_staple`](#-win_acme--certificate--ocsp_must_staple)
 * [`reuse_privatekey`](#-win_acme--certificate--reuse_privatekey)
@@ -660,9 +764,33 @@ Extra non-secret validation plugin arguments, passed as
 `--<key> <value>` (Boolean `true` passes a bare switch).
 Keys must match `\A[a-z][a-z0-9-]*\z`; keys that look like
 credentials (password, secret, token, api-key, private-key,
-credential) are rejected - configure those on the node instead.
+credential) are rejected - credentials belong in a
+`win_acme::plugin::*` provider (see $dns_provider), never here.
 
 Default value: `{}`
+
+##### <a name="-win_acme--certificate--dns_provider"></a>`dns_provider`
+
+Data type: `Optional[Win_acme::DnsProvider]`
+
+DNS provider account (`<type>/<title>`), for example
+`'cloudflare/prod'`, `'azure/prod'`, `'rfc2136/internal'`,
+`'ovh/prod'` or `'script/custom'`, referencing one
+`win_acme::plugin::<type>` instance. Requires
+`validation_mode => 'dns-01'` and the matching plugin in
+$validation (`cloudflare`/`azure`/`rfc2136` for the native
+providers, `script` for `ovh`/`script`), requires the managed
+`settings.json` (`manage_config`), and takes over the
+provider-owned validation arguments (credentials as vault
+references, script paths/templates) - setting those keys in
+$validation_options together with $dns_provider fails
+compilation. Wildcard hosts are validated through the
+provider like any other DNS-01 name; propagation waiting is
+configured globally on the `win_acme` class
+(`$dns_prevalidate*`), challenge records are deleted by the
+provider after validation.
+
+Default value: `undef`
 
 ##### <a name="-win_acme--certificate--csr_plugin"></a>`csr_plugin`
 
@@ -869,6 +997,541 @@ default is generous.
 
 Default value: `1200`
 
+### <a name="win_acme--plugin--azure"></a>`win_acme::plugin::azure`
+
+Azure DNS provider account for win-acme
+
+#### Examples
+
+##### Azure DNS-01 with a service principal
+
+```puppet
+win_acme::plugin::azure { 'prod':
+  subscription_id => '11111111-2222-3333-4444-555555555555',
+  tenant_id       => 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+  client_id       => '99999999-8888-7777-6666-555555555555',
+  client_secret   => Sensitive('eyaml:...'), # from ENC/Hiera
+  hosted_zone     => 'example.com',
+}
+```
+
+##### Azure DNS-01 with managed identity (no secret)
+
+```puppet
+win_acme::plugin::azure { 'prod':
+  auth_mode       => 'managed_identity',
+  subscription_id => '11111111-2222-3333-4444-555555555555',
+}
+```
+
+#### Parameters
+
+The following parameters are available in the `win_acme::plugin::azure` defined type:
+
+* [`ensure`](#-win_acme--plugin--azure--ensure)
+* [`auth_mode`](#-win_acme--plugin--azure--auth_mode)
+* [`subscription_id`](#-win_acme--plugin--azure--subscription_id)
+* [`tenant_id`](#-win_acme--plugin--azure--tenant_id)
+* [`client_id`](#-win_acme--plugin--azure--client_id)
+* [`client_secret`](#-win_acme--plugin--azure--client_secret)
+* [`hosted_zone`](#-win_acme--plugin--azure--hosted_zone)
+* [`azure_environment`](#-win_acme--plugin--azure--azure_environment)
+* [`plugin_download_url`](#-win_acme--plugin--azure--plugin_download_url)
+* [`plugin_checksum`](#-win_acme--plugin--azure--plugin_checksum)
+
+##### <a name="-win_acme--plugin--azure--ensure"></a>`ensure`
+
+Data type: `Enum['present', 'absent']`
+
+Whether this provider account exists (`present`, the
+default) or is removed (`absent`: credential files and the
+provider manifest are deleted; plugin DLLs, renewals and
+certificates are left untouched).
+
+Default value: `'present'`
+
+##### <a name="-win_acme--plugin--azure--auth_mode"></a>`auth_mode`
+
+Data type: `Enum['service_principal', 'managed_identity']`
+
+Authentication mechanism: `service_principal` (tenant/client
+ids plus a Sensitive client secret) or `managed_identity`
+(the node's managed identity; tenant/client/secret are then
+rejected).
+
+Default value: `'service_principal'`
+
+##### <a name="-win_acme--plugin--azure--subscription_id"></a>`subscription_id`
+
+Data type: `Optional[String[1]]`
+
+Azure subscription GUID hosting the DNS zones. Always
+required (win-acme needs it to list zones).
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--azure--tenant_id"></a>`tenant_id`
+
+Data type: `Optional[String[1]]`
+
+Entra directory (tenant) GUID. Required for
+`service_principal`, rejected for `managed_identity`.
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--azure--client_id"></a>`client_id`
+
+Data type: `Optional[String[1]]`
+
+Service principal application (client) GUID. Required for
+`service_principal`, rejected for `managed_identity`.
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--azure--client_secret"></a>`client_secret`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+Service principal client secret. Sensitive; required for
+`service_principal`, rejected for `managed_identity`.
+Least privilege: assign only the `DNS Zone Contributor` role
+scoped to the hosted zone(s) - since win-acme 2.4 the plugin
+no longer needs any resource-group permission (see
+docs/dns-providers.md).
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--azure--hosted_zone"></a>`hosted_zone`
+
+Data type: `Optional[Win_acme::Hostname]`
+
+DNS zone name to use (`--azurehostedzone`). When `undef`
+win-acme picks the best-matching zone in the subscription.
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--azure--azure_environment"></a>`azure_environment`
+
+Data type: `Win_acme::AzureEnvironment`
+
+Azure environment: `AzureCloud` (default), `AzureChinaCloud`,
+`AzureGermanCloud`, `AzureUSGovernment`, or a custom
+Resource Manager `https://` URI (Azure Stack).
+
+Default value: `'AzureCloud'`
+
+##### <a name="-win_acme--plugin--azure--plugin_download_url"></a>`plugin_download_url`
+
+Data type: `Optional[Win_acme::DownloadUrl]`
+
+Optional override for the Azure plugin ZIP URL (for win-acme
+versions not in `win_acme::plugin_releases`). Requires
+$plugin_checksum.
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--azure--plugin_checksum"></a>`plugin_checksum`
+
+Data type: `Optional[Win_acme::Checksum]`
+
+Optional SHA-256 checksum of the plugin ZIP. Required with
+$plugin_download_url; normalized to lowercase.
+
+Default value: `undef`
+
+### <a name="win_acme--plugin--cloudflare"></a>`win_acme::plugin::cloudflare`
+
+Cloudflare DNS-01 provider account for win-acme
+
+#### Examples
+
+##### Cloudflare DNS-01 with a least-privilege token
+
+```puppet
+win_acme::plugin::cloudflare { 'prod':
+  api_token => Sensitive('eyaml:...'), # from ENC/Hiera, not literally
+}
+
+win_acme::certificate { 'example.com':
+  source          => 'manual',
+  hosts           => ['example.com', '*.example.com'],
+  validation      => 'cloudflare',
+  validation_mode => 'dns-01',
+  dns_provider    => 'cloudflare/prod',
+  installations   => [],
+}
+```
+
+#### Parameters
+
+The following parameters are available in the `win_acme::plugin::cloudflare` defined type:
+
+* [`ensure`](#-win_acme--plugin--cloudflare--ensure)
+* [`api_token`](#-win_acme--plugin--cloudflare--api_token)
+* [`plugin_download_url`](#-win_acme--plugin--cloudflare--plugin_download_url)
+* [`plugin_checksum`](#-win_acme--plugin--cloudflare--plugin_checksum)
+
+##### <a name="-win_acme--plugin--cloudflare--ensure"></a>`ensure`
+
+Data type: `Enum['present', 'absent']`
+
+Whether this provider account exists (`present`, the
+default) or is removed (`absent`: credential files and the
+provider manifest are deleted; the shared plugin DLLs and any
+issued certificates/renewals are left untouched - cancel
+renewals first or they will fail validation).
+
+Default value: `'present'`
+
+##### <a name="-win_acme--plugin--cloudflare--api_token"></a>`api_token`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+Cloudflare API token (`Zone:DNS:Edit` plus `Zone:Zone:Read`;
+see docs/dns-providers.md for least-privilege guidance).
+Sensitive; required when present. API *tokens* only - the
+plugin needs Zone Read on all zones to list them, and the
+legacy Global API Key is not accepted by the plugin.
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--cloudflare--plugin_download_url"></a>`plugin_download_url`
+
+Data type: `Optional[Win_acme::DownloadUrl]`
+
+Optional override for the Cloudflare plugin ZIP URL (for
+win-acme versions not in `win_acme::plugin_releases`). Must be
+HTTPS/`puppet://` and requires $plugin_checksum.
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--cloudflare--plugin_checksum"></a>`plugin_checksum`
+
+Data type: `Optional[Win_acme::Checksum]`
+
+Optional SHA-256 checksum of the plugin ZIP. Required with
+$plugin_download_url; normalized to lowercase.
+
+Default value: `undef`
+
+### <a name="win_acme--plugin--ovh"></a>`win_acme::plugin::ovh`
+
+OVH DNS-01 provider account for win-acme (script based)
+
+#### Examples
+
+##### OVH DNS-01 with least-privilege API credentials
+
+```puppet
+win_acme::plugin::ovh { 'prod':
+  application_key    => Sensitive('eyaml:...'),
+  application_secret => Sensitive('eyaml:...'),
+  consumer_key       => Sensitive('eyaml:...'),
+}
+```
+
+#### Parameters
+
+The following parameters are available in the `win_acme::plugin::ovh` defined type:
+
+* [`ensure`](#-win_acme--plugin--ovh--ensure)
+* [`endpoint`](#-win_acme--plugin--ovh--endpoint)
+* [`application_key`](#-win_acme--plugin--ovh--application_key)
+* [`application_secret`](#-win_acme--plugin--ovh--application_secret)
+* [`consumer_key`](#-win_acme--plugin--ovh--consumer_key)
+* [`propagation_delay_seconds`](#-win_acme--plugin--ovh--propagation_delay_seconds)
+
+##### <a name="-win_acme--plugin--ovh--ensure"></a>`ensure`
+
+Data type: `Enum['present', 'absent']`
+
+Whether this provider account exists (`present`, the
+default) or is removed (`absent`: credential files and the
+provider manifest are deleted; the shared OVH script, renewals
+and certificates are left untouched).
+
+Default value: `'present'`
+
+##### <a name="-win_acme--plugin--ovh--endpoint"></a>`endpoint`
+
+Data type: `Win_acme::OvhEndpoint`
+
+OVH API region (`ovh-eu` default, `ovh-ca`, `ovh-us`, ...).
+Must match the region the application was created in.
+
+Default value: `'ovh-eu'`
+
+##### <a name="-win_acme--plugin--ovh--application_key"></a>`application_key`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+OVH application key. Sensitive; required when present.
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--ovh--application_secret"></a>`application_secret`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+OVH application secret. Sensitive; required when present.
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--ovh--consumer_key"></a>`consumer_key`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+OVH consumer key bound to the application for the account.
+Sensitive; required when present. Least privilege: create the
+application/consumer key with access rules limited to the DNS
+zone endpoints (`GET|POST|DELETE /domain/zone/*` plus
+`GET /auth/time`) - see docs/dns-providers.md.
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--ovh--propagation_delay_seconds"></a>`propagation_delay_seconds`
+
+Data type: `Integer[0, 3600]`
+
+Seconds the OVH script waits after creating a challenge
+record before returning to win-acme (0 = no extra wait;
+win-acme pre-validation still polls authoritative nameservers).
+
+Default value: `0`
+
+### <a name="win_acme--plugin--rfc2136"></a>`win_acme::plugin::rfc2136`
+
+RFC2136 (dynamic DNS update) provider account for win-acme
+
+#### Examples
+
+##### RFC2136 DNS-01 against an internal authoritative server
+
+```puppet
+win_acme::plugin::rfc2136 { 'internal-dns':
+  server_host     => 'ns1.internal.example.com',
+  tsig_key_name   => 'win-acme-prod',
+  tsig_key_secret => Sensitive('eyaml:...'), # Base64, from ENC/Hiera
+  tsig_key_algorithm => 'sha256',
+}
+```
+
+#### Parameters
+
+The following parameters are available in the `win_acme::plugin::rfc2136` defined type:
+
+* [`ensure`](#-win_acme--plugin--rfc2136--ensure)
+* [`server_host`](#-win_acme--plugin--rfc2136--server_host)
+* [`server_port`](#-win_acme--plugin--rfc2136--server_port)
+* [`tsig_key_name`](#-win_acme--plugin--rfc2136--tsig_key_name)
+* [`tsig_key_secret`](#-win_acme--plugin--rfc2136--tsig_key_secret)
+* [`tsig_key_algorithm`](#-win_acme--plugin--rfc2136--tsig_key_algorithm)
+* [`plugin_download_url`](#-win_acme--plugin--rfc2136--plugin_download_url)
+* [`plugin_checksum`](#-win_acme--plugin--rfc2136--plugin_checksum)
+
+##### <a name="-win_acme--plugin--rfc2136--ensure"></a>`ensure`
+
+Data type: `Enum['present', 'absent']`
+
+Whether this provider account exists (`present`, the
+default) or is removed (`absent`: credential files and the
+provider manifest are deleted; plugin DLLs, renewals and
+certificates are left untouched).
+
+Default value: `'present'`
+
+##### <a name="-win_acme--plugin--rfc2136--server_host"></a>`server_host`
+
+Data type: `String[1]`
+
+DNS server host name or IP address accepting dynamic updates
+(`--serverhost`). Host names are resolved by the plugin.
+
+##### <a name="-win_acme--plugin--rfc2136--server_port"></a>`server_port`
+
+Data type: `Optional[Integer[1, 65535]]`
+
+DNS server port (`--serverport`). `undef` uses the plugin
+default (53, omitted from the renewal).
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--rfc2136--tsig_key_name"></a>`tsig_key_name`
+
+Data type: `String[1]`
+
+TSIG key name (`--tsigkeyname`).
+
+##### <a name="-win_acme--plugin--rfc2136--tsig_key_secret"></a>`tsig_key_secret`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+TSIG key secret, Base64 encoded (`--tsigkeysecret`).
+Sensitive; required when present. Least privilege: scope the
+key on the server to the zones (and the
+`_acme-challenge` names) it must update - see
+docs/dns-providers.md.
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--rfc2136--tsig_key_algorithm"></a>`tsig_key_algorithm`
+
+Data type: `Optional[Win_acme::TsigAlgorithm]`
+
+TSIG HMAC algorithm (`--tsigkeyalgorithm`). `undef` omits the
+argument and win-acme falls back to md5.
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--rfc2136--plugin_download_url"></a>`plugin_download_url`
+
+Data type: `Optional[Win_acme::DownloadUrl]`
+
+Optional override for the RFC2136 plugin ZIP URL (for
+win-acme versions not in `win_acme::plugin_releases`).
+Requires $plugin_checksum.
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--rfc2136--plugin_checksum"></a>`plugin_checksum`
+
+Data type: `Optional[Win_acme::Checksum]`
+
+Optional SHA-256 checksum of the plugin ZIP. Required with
+$plugin_download_url; normalized to lowercase.
+
+Default value: `undef`
+
+### <a name="win_acme--plugin--script"></a>`win_acme::plugin::script`
+
+Custom DNS-01 script provider for win-acme
+
+#### Examples
+
+##### Custom PowerShell DNS script with file-based credentials
+
+```puppet
+win_acme::plugin::script { 'custom-dns':
+  script      => 'C:\\win-acme\\dns.ps1',
+  credentials => {
+    'api-token' => Sensitive('eyaml:...'),
+  },
+}
+
+win_acme::certificate { 'example.com':
+  source          => 'manual',
+  hosts           => ['example.com', '*.example.com'],
+  validation      => 'script',
+  validation_mode => 'dns-01',
+  dns_provider    => 'script/custom-dns',
+  installations   => [],
+}
+```
+
+#### Parameters
+
+The following parameters are available in the `win_acme::plugin::script` defined type:
+
+* [`ensure`](#-win_acme--plugin--script--ensure)
+* [`script`](#-win_acme--plugin--script--script)
+* [`create_script`](#-win_acme--plugin--script--create_script)
+* [`delete_script`](#-win_acme--plugin--script--delete_script)
+* [`create_arguments`](#-win_acme--plugin--script--create_arguments)
+* [`delete_arguments`](#-win_acme--plugin--script--delete_arguments)
+* [`credentials`](#-win_acme--plugin--script--credentials)
+* [`propagation_delay_seconds`](#-win_acme--plugin--script--propagation_delay_seconds)
+
+##### <a name="-win_acme--plugin--script--ensure"></a>`ensure`
+
+Data type: `Enum['present', 'absent']`
+
+Whether this provider exists (`present`, the default) or is
+removed (`absent`: credential files and the provider manifest
+are deleted; the node-local scripts, renewals and certificates
+are left untouched - if a delete script was still needed by an
+in-flight renewal, remove the provider only after cancelling
+its renewals).
+
+Default value: `'present'`
+
+##### <a name="-win_acme--plugin--script--script"></a>`script`
+
+Data type: `Optional[String[1]]`
+
+Combined create/delete script (`--dnsscript`): invoked with
+the create arguments to create the record and with the delete
+arguments to clean it up. Mutually exclusive with
+$create_script/$delete_script. Managed outside Puppet (path
+only) unless deployed by another part of the catalog.
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--script--create_script"></a>`create_script`
+
+Data type: `Optional[String[1]]`
+
+Create-only script (`--dnscreatescript`). Mutually exclusive
+with $script; requires $delete_script for cleanup (a warning
+is not possible at compile time for the record lifecycle, so
+omitting the delete script fails validation instead - see
+docs/dns-providers.md).
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--script--delete_script"></a>`delete_script`
+
+Data type: `Optional[String[1]]`
+
+Delete-only script (`--dnsdeletescript`) run after validation
+to remove the challenge record. Mutually exclusive with
+$script; required with $create_script.
+
+Default value: `undef`
+
+##### <a name="-win_acme--plugin--script--create_arguments"></a>`create_arguments`
+
+Data type: `String[1]`
+
+Argument template for the create script
+(`--dnscreatescriptarguments`). win-acme defaults to
+`create {Identifier} {RecordName} {Token}`. The certificate
+helper additionally substitutes `{CredentialDir}` (quoted
+credential directory) and `{PropagationDelaySeconds}`.
+
+Default value: `'create {Identifier} {RecordName} {Token}'`
+
+##### <a name="-win_acme--plugin--script--delete_arguments"></a>`delete_arguments`
+
+Data type: `String[1]`
+
+Argument template for the delete script
+(`--dnsdeletescriptarguments`). Defaults to
+`delete {Identifier} {RecordName} {Token}` plus the same
+helper substitutions as $create_arguments.
+
+Default value: `'delete {Identifier} {RecordName} {Token}'`
+
+##### <a name="-win_acme--plugin--script--credentials"></a>`credentials`
+
+Data type: `Hash[String[1], Sensitive[String[1]]]`
+
+Named credentials for the script, name => Sensitive value.
+Names must be usable file names (`[a-z0-9-]`). Values are
+never accepted as plain strings.
+
+Default value: `{}`
+
+##### <a name="-win_acme--plugin--script--propagation_delay_seconds"></a>`propagation_delay_seconds`
+
+Data type: `Integer[0, 3600]`
+
+Seconds substituted for `{PropagationDelaySeconds}` in the
+argument templates (0 = win-acme pre-validation only). Custom
+scripts that create records through slow APIs can wait this
+long before returning.
+
+Default value: `0`
+
 ## Data types
 
 ### <a name="Win_acme--Arch"></a>`Win_acme::Arch`
@@ -878,6 +1541,15 @@ Matches the architecture suffixes used by upstream win-acme release assets:
 win-acme.v<version>.<arch>.pluggable.zip
 
 Alias of `Enum['x64', 'x86', 'arm64']`
+
+### <a name="Win_acme--AzureEnvironment"></a>`Win_acme::AzureEnvironment`
+
+Azure environment accepted by the Azure DNS validation plugin
+(--azureenvironment): the well-known Azure clouds, or a custom
+Azure Resource Manager URI (for example an Azure Stack Hub
+endpoint). Mirrors the values win-acme itself offers.
+
+Alias of `Variant[Enum['AzureCloud', 'AzureChinaCloud', 'AzureGermanCloud', 'AzureUSGovernment'], Pattern['\Ahttps://\S+\z']]`
 
 ### <a name="Win_acme--Checksum"></a>`Win_acme::Checksum`
 
@@ -897,6 +1569,17 @@ settings managed by the win_acme class parameters
 $rsa_key_bits / $ec_curve, not per-renewal arguments.
 
 Alias of `Enum['rsa', 'ec']`
+
+### <a name="Win_acme--DnsProvider"></a>`Win_acme::DnsProvider`
+
+DNS provider reference used by win_acme::certificate's
+$dns_provider parameter: '<provider-type>/<provider-title>' such
+as 'cloudflare/prod' or 'ovh/client-a'. The provider type selects
+the win_acme::plugin::<type> defined type and the title selects
+one instance of it (the per-client provider account). See
+docs/dns-providers.md.
+
+Alias of `Pattern['\A(cloudflare|azure|rfc2136|ovh|script)/[A-Za-z0-9][A-Za-z0-9._-]*\z']`
 
 ### <a name="Win_acme--DownloadUrl"></a>`Win_acme::DownloadUrl`
 
@@ -928,6 +1611,16 @@ by the ACME server during validation.
 
 Alias of `Pattern['\A(\*\.)?[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\z']`
 
+### <a name="Win_acme--OvhEndpoint"></a>`Win_acme::OvhEndpoint`
+
+OVH API endpoint (region) used by the OVH DNS script provider.
+Maps to the region base URLs documented by OVH:
+ovh-eu (https://eu.api.ovh.com/1.0), ovh-ca
+(https://ca.api.ovh.com/1.0), ovh-us (https://api.ovh.us/1.0),
+and the equivalent EU subsidiaries below.
+
+Alias of `Enum['ovh-eu', 'ovh-ca', 'ovh-us', 'ovh-au', 'ovh-sg', 'ovh-gb', 'ovh-de', 'ovh-ie', 'ovh-pl', 'ovh-pt', 'ovh-es', 'ovh-cz', 'ovh-fi', 'ovh-lt', 'ovh-ma', 'ovh-sn', 'ovh-tn']`
+
 ### <a name="Win_acme--Source"></a>`Win_acme::Source`
 
 Source plugin used by a win-acme renewal to enumerate the hosts that
@@ -948,6 +1641,15 @@ renewal arguments, which must never enter a Puppet catalog
 
 Alias of `Enum['certificatestore', 'userstore', 'pfxfile', 'pemfiles', 'centralssl']`
 
+### <a name="Win_acme--TsigAlgorithm"></a>`Win_acme::TsigAlgorithm`
+
+TSIG HMAC algorithm accepted by the RFC2136 DNS validation
+plugin (--tsigkeyalgorithm). win-acme falls back to md5 when the
+value cannot be parsed, so the module validates it strictly and
+only passes it when set explicitly.
+
+Alias of `Enum['md5', 'sha1', 'sha224', 'sha256', 'sha256_128', 'sha384', 'sha384_192', 'sha512', 'sha512_256']`
+
 ### <a name="Win_acme--Validation"></a>`Win_acme::Validation`
 
 Validation plugin used by a win-acme renewal to prove control
@@ -956,12 +1658,16 @@ argument. The frozen 0.1.0 values (`selfhosting`, `filesystem`)
 are kept; DNS-01 provider plugins and the remaining HTTP-01
 plugins were added when certificate management was implemented
 (see docs/adr/0012-certificate-resource-implementation.md).
-Provider credentials are never passed through Puppet: plugins
-read them from node-local files or scripts, and only non-secret
-plugin arguments may be given via the certificate resource's
-$validation_options parameter.
+Provider credentials are never passed as plain values through
+Puppet: the win_acme::plugin::* defined types accept them only as
+Sensitive values (from Hiera-eyaml, a Vault lookup in the control
+repository, or an ENC) and deliver them to win-acme's own secret
+vault / node-local credential files, and only non-secret plugin
+arguments may be given via the certificate resource's
+$validation_options parameter. See docs/dns-providers.md and
+docs/adr/0013-dns-providers.md.
 
-Alias of `Enum['selfhosting', 'filesystem', 'ftp', 'sftp', 'webdav', 'rest', 'manual', 'script', 'acme-dns', 'azure', 'cloudflare', 'digitalocean', 'dnsmadeeasy', 'dnsexit', 'dreamhost', 'godaddy', 'gcpdns', 'infomaniak', 'linode', 'lua', 'ns1', 'route53', 'simply', 'transip', 'alibaba', 'tencent']`
+Alias of `Enum['selfhosting', 'filesystem', 'ftp', 'sftp', 'webdav', 'rest', 'manual', 'script', 'acme-dns', 'azure', 'cloudflare', 'digitalocean', 'dnsmadeeasy', 'dnsexit', 'dreamhost', 'godaddy', 'gcpdns', 'infomaniak', 'linode', 'lua', 'ns1', 'rfc2136', 'route53', 'simply', 'transip', 'alibaba', 'tencent']`
 
 ### <a name="Win_acme--Version"></a>`Win_acme::Version`
 

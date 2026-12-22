@@ -29,22 +29,28 @@ but is written specifically for Windows and the win-acme plugin model.
 Windows-specific operations (archive extraction) use PowerShell, and
 Bolt tasks are provided for ad-hoc renewal operations.
 
-**Status: 0.3.0 — installation, configuration and certificates.**
+**Status: 0.4.0 — installation, configuration, certificates and DNS providers.**
 This release installs a pinned win-acme release (idempotent,
 checksum-verified, upgradeable/downgradable by changing `$version`),
 manages `settings.json` (ACME server incl. Let's Encrypt
 production/staging presets, account/notification email, proxy,
-global defaults and private-key settings) and the daily
-`wacs.exe --renew` scheduled task, and manages certificates through
-`win_acme::certificate`: one resource per win-acme renewal (title =
-friendly name) covering manual/IIS/CSR sources, multiple hosts and
-SANs, HTTP-01/DNS-01/TLS-ALPN-01 validation, production/staging
-ACME environments, Windows certificate stores plus PFX/PEM export,
-private-key properties and renewal — idempotently, without secrets
-in Puppet reports. See
+global defaults, private-key settings and DNS pre-validation
+settings) and the daily `wacs.exe --renew` scheduled task, manages
+certificates through `win_acme::certificate` (one resource per
+win-acme renewal: manual/IIS/CSR sources, multiple hosts/SANs,
+HTTP-01/DNS-01/TLS-ALPN-01, production/staging, certificate
+stores plus PFX/PEM export, private-key properties, renewal —
+idempotently, without secrets in Puppet reports), and provides
+modular DNS-01 providers as `win_acme::plugin::<provider>`
+instances (Cloudflare, Azure DNS, RFC2136 native plugins;
+OVH and custom PowerShell scripts) with `Sensitive`-only
+credentials delivered to win-acme's DPAPI secret vault — never
+in command lines, logs or reports. See
+[ADR 0013](docs/adr/0013-dns-providers.md),
 [ADR 0012](docs/adr/0012-certificate-resource-implementation.md),
-[ADR 0010](docs/adr/0010-install-idempotence-upgrade-scheduled-task.md)
-and [Limitations](#limitations).
+[ADR 0010](docs/adr/0010-install-idempotence-upgrade-scheduled-task.md),
+[docs/dns-providers.md](docs/dns-providers.md) and
+[Limitations](#limitations).
 
 ## Setup
 
@@ -103,6 +109,15 @@ Module dependencies (see `metadata.json`):
 * Global private-key settings in `settings.json`
   (`rsa_key_bits`, `ec_curve`, `private_key_exportable`) apply to
   certificates issued after they change.
+* With `win_acme::plugin::*` providers: deploys the provider's
+  win-acme plugin (separate-download ZIP, checksum-verified) next
+  to `wacs.exe` where a native plugin exists, writes provider
+  credentials (Sensitive only) under
+  `<install_dir>\.puppet\secrets\plugins\`, and materializes them
+  into win-acme's DPAPI-encrypted secret vault
+  (`<install_dir>\.puppet\secrets\win-acme-secrets.json`, pinned
+  via `Secrets.Json.FilePath` in the managed `settings.json`) —
+  certificates reference them as `vault://json/...` only.
 
 The module does **not** register ACME accounts with fabricated
 state (win-acme creates the account on first unattended use), and
@@ -309,17 +324,69 @@ certificate, or approaching expiry re-creates exactly that one
 renewal. Secrets: passwords are `Sensitive`, reach the node only
 as redacted file content, are handed to `wacs.exe` by the helper
 at runtime, and are redacted from its output — they never appear
-in reports. DNS credentials are refused by the API on purpose
-(`validation_options` keys that look like credentials fail
-compilation); use node-local credential files or scripts. See
-[ADR 0012](docs/adr/0012-certificate-resource-implementation.md)
-and `examples/certificate-*.pp`.
+in reports. DNS credentials likewise never go through
+`win_acme::certificate` (`validation_options` credential-shaped
+keys fail compilation, as before); they are declared on
+`win_acme::plugin::*` providers instead (next section). See
+[ADR 0012](docs/adr/0012-certificate-resource-implementation.md),
+[ADR 0013](docs/adr/0013-dns-providers.md) and
+`examples/certificate-*.pp`.
+
+### DNS-01 providers
+
+`win_acme::plugin::cloudflare`, `::azure`, `::rfc2136`, `::ovh`
+and `::script` each declare one per-client DNS provider account.
+Capabilities were verified against win-acme 2.4.1 first (see
+[docs/dns-providers.md](docs/dns-providers.md) for the matrix):
+Cloudflare/Azure/RFC2136 are native win-acme plugins shipped as
+separate downloads (deployed checksum-verified by the module);
+OVH has no native win-acme plugin, so it uses the shipped
+PowerShell script `files/dns-ovh.ps1`; custom providers use
+win-acme's script plugin with node-local PowerShell scripts.
+
+Credentials are `Sensitive` only (from Hiera-eyaml, a Vault
+Hiera backend or an ENC on the control side — never literals or
+plain YAML). Puppet writes them only as redacted files; the
+helper DPAPI-encrypts them into win-acme's own secret vault and
+`wacs.exe` receives `vault://json/...` references only, so
+secrets never appear in command lines, renewal JSONs, logs or
+reports, and scheduled renewals keep working. Use one instance
+per client with least-privilege, zone-scoped tokens (details
+per provider in docs/dns-providers.md). Propagation waiting is
+configured globally (`dns_prevalidate*` on the `win_acme`
+class; script providers add `propagation_delay_seconds`), and
+every provider deletes its challenge records after validation.
+
+```puppet
+include win_acme
+
+win_acme::plugin::cloudflare { 'prod':
+  api_token => Sensitive('eyaml:...'), # Zone DNS Edit + Zone Read, from ENC/Hiera
+}
+
+win_acme::certificate { 'example.com':
+  source          => 'manual',
+  hosts           => ['example.com', '*.example.com'],
+  validation      => 'cloudflare',
+  validation_mode => 'dns-01',
+  dns_provider    => 'cloudflare/prod',
+  installations   => [],
+}
+```
+
+Azure supports service-principal or managed-identity auth,
+RFC2136 takes a TSIG-signed server, and `win_acme::plugin::script`
+wraps any node-local create/delete PowerShell scripts with
+file-based and vault-based credential delivery. See
+`examples/certificate-dns-*.pp` and
+[docs/dns-providers.md](docs/dns-providers.md).
 
 ## Reference
 
 * Auto-generated API reference: [REFERENCE.md](REFERENCE.md)
   (regenerate with `bundle exec rake strings:generate:reference`)
 * [Architecture overview](docs/architecture.md)
+* [DNS providers and authentication](docs/dns-providers.md)
 * Architecture Decision Records: [docs/adr/](docs/adr/)
 
 ## Limitations
@@ -329,11 +396,17 @@ and `examples/certificate-*.pp`.
   contact/notification email in `settings.json` (ADR 0011) and can
   pass `--emailaddress`/`--accepttos` on a certificate resource
   for that first run.
-* DNS provider credentials are never accepted by Puppet (by
-  design, see ADR 0012): DNS-01 provider plugins must read their
-  credentials from node-local files or scripts, exactly like the
-  `script` validation/installation hooks. The Azure KeyVault store
-  plugin is likewise out of scope for the catalog.
+* DNS provider credentials are accepted only as `Sensitive`
+  values on `win_acme::plugin::*` providers (ADR 0013), never
+  through `win_acme::certificate` parameters or
+  `validation_options` (credential-shaped keys still fail
+  compilation). `$dns_provider` requires the managed
+  `settings.json` (`manage_config`), which pins the win-acme
+  secret-vault location/DPAPI encryption. Native plugins for
+  win-acme versions not in `win_acme::plugin_releases` need
+  explicit `$plugin_download_url`/`$plugin_checksum` overrides.
+  The Azure KeyVault *store* plugin is likewise out of scope for
+  the catalog.
 * Export-file freshness (`pfxfile`/`pemfiles`/`centralssl`) is
   checked by existence; expiry-based freshness is enforced for
   certificate-store certificates. Exports are refreshed by the

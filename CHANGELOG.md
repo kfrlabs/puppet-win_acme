@@ -5,6 +5,72 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-22
+
+Goal 4 milestone: modular DNS-01 providers and authentication.
+
+### Added
+
+- `win_acme::plugin::<provider>` defined types (title = per-client
+  provider account) for Cloudflare, Azure DNS (service principal
+  and managed identity), RFC2136 (TSIG), OVH (shipped PowerShell
+  script via win-acme's script plugin - OVH has no native
+  win-acme plugin, verified against 2.4.1) and custom
+  node-local DNS scripts. Each deploys/validates its mechanism
+  independently; new providers need only a new defined type
+  (+ plugin table entry or script).
+- Secure credential handling (ADR 0013): provider secrets are
+  `Sensitive`-only (Hiera-eyaml/Vault/ENC on the control side),
+  written only as redacted files under
+  `<install_dir>\.puppet\secrets\plugins\`, and materialized by
+  the certificate helper into win-acme's DPAPI-encrypted vault;
+  `wacs.exe` receives `vault://json/...` references only - no
+  secrets in command lines, renewal/desired-state JSONs, logs
+  or Puppet reports. Per-client credentials with
+  least-privilege, zone-scoped tokens; rotation re-creates
+  exactly the affected renewals.
+- `win_acme::certificate` `$dns_provider` integration
+  (validated type/title reference, provider-owned
+  `validation_options` keys rejected, ordering against the
+  provider manifest); wildcards via DNS-01; challenge-record
+  cleanup by every provider.
+- Native plugin deployment: separate-download win-acme plugin
+  ZIPs (Cloudflare/Azure/RFC2136) resolved per `$win_acme::version`
+  from the new checksum-verified `win_acme::plugin_releases`
+  Hiera table, with `$plugin_download_url`/`$plugin_checksum`
+  overrides.
+- Global DNS propagation/timeout settings on `win_acme`:
+  `dns_prevalidate`, `dns_prevalidate_retry_count`,
+  `dns_prevalidate_retry_interval`, `dns_servers`,
+  `script_timeout` (rendered into `settings.json`, upstream
+  defaults), plus per-script-provider
+  `propagation_delay_seconds`.
+- `files/dns-ovh.ps1` (signed OVH API create/delete + zone
+  refresh, credential-file based), provider documentation
+  (`docs/dns-providers.md`), ADR 0013, five
+  `examples/certificate-dns-*.pp` examples, and DNS challenge
+  tests: rspec-puppet provider/certificate integration specs,
+  Windows PowerShell logic tests
+  (`spec/acceptance/support/`: OVH stub with signature
+  verification, DPAPI vault roundtrip/rotation, argv
+  separation) and opt-in real-issuance acceptance contexts.
+
+### Changed
+
+- `settings.json` now also pins `Security.EncryptConfig`,
+  `Validation.PreValidateDns*`/`DnsServers`, `Script.Timeout`
+  and `Secrets.Json.FilePath` (win-acme vault inside the install
+  directory); `$dns_provider` therefore requires
+  `manage_config => true`.
+- `Win_acme::Validation` gained `rfc2136`; new types
+  `Win_acme::DnsProvider`, `Win_acme::AzureEnvironment`,
+  `Win_acme::TsigAlgorithm`, `Win_acme::OvhEndpoint`.
+- Fixed a latent helper bug found by the new Windows tests:
+  `@('--' + $name, $value)` joined flag+value into one argument
+  (PowerShell comma binds tighter than `+`); the
+  `validation_options` loop now precomputes the flag like the
+  provider loop.
+
 ## [0.3.0] - 2026-12-22
 
 Goal 3 milestone: certificate lifecycle management.
@@ -130,6 +196,7 @@ fails fast (see `docs/adr/0006-certificate-resource-design.md`).
 - Documentation: README, generated REFERENCE, architecture
   overview and Architecture Decision Records (ADR 0001-0009).
 
+[0.4.0]: https://github.com/kfrlabs/puppet-win_acme/releases/tag/v0.4.0
 [0.3.0]: https://github.com/kfrlabs/puppet-win_acme/releases/tag/v0.3.0
 [0.2.0]: https://github.com/kfrlabs/puppet-win_acme/releases/tag/v0.2.0
 [0.1.0]: https://github.com/kfrlabs/puppet-win_acme/releases/tag/v0.1.0

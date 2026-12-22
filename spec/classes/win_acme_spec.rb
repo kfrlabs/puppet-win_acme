@@ -786,6 +786,98 @@ describe 'win_acme' do
     }
   end
 
+  context 'with DNS propagation and script settings' do
+    let(:facts) do
+      {
+        'os' => {
+          'family' => 'Windows',
+          'name' => 'Windows',
+          'release' => { 'major' => '2022', 'full' => '10.0.20348' },
+        },
+      }
+    end
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\settings.json').with(
+        'content' => %r{"PreValidateDns": true},
+      )
+    }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\settings.json').with(
+        'content' => %r{"PreValidateDnsRetryCount": 10},
+      )
+    }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\settings.json').with(
+        'content' => %r{"PreValidateDnsRetryInterval": 30},
+      )
+    }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\settings.json').with(
+        'content' => %r{"DnsServers": \["\[System\]"\]},
+      )
+    }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\settings.json').with(
+        'content' => %r{"Timeout": 600},
+      )
+    }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\settings.json').with(
+        'content' => %r{"EncryptConfig": true},
+      )
+    }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\settings.json').with(
+        'content' => %r{"FilePath": "C:\\\\Program Files\\\\win-acme\\\\\.puppet\\\\secrets\\\\win-acme-secrets\.json"},
+      )
+    }
+  end
+
+  context 'with custom DNS propagation settings' do
+    let(:facts) do
+      {
+        'os' => {
+          'family' => 'Windows',
+          'name' => 'Windows',
+          'release' => { 'major' => '2022', 'full' => '10.0.20348' },
+        },
+      }
+    end
+    let(:params) do
+      {
+        dns_prevalidate_retry_count: 20,
+        dns_prevalidate_retry_interval: 60,
+        dns_servers: ['1.1.1.1', '9.9.9.9'],
+        script_timeout: 900,
+      }
+    end
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\settings.json').with(
+        'content' => %r{"PreValidateDnsRetryCount": 20},
+      )
+    }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\settings.json').with(
+        'content' => %r{"DnsServers": \["1\.1\.1\.1","9\.9\.9\.9"\]},
+      )
+    }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\settings.json').with(
+        'content' => %r{"Timeout": 900},
+      )
+    }
+  end
+
   context 'with an invalid rsa_key_bits' do
     let(:facts) do
       {

@@ -27,6 +27,20 @@
 # any --pfxpassword/--pempassword argument pattern) before it can
 # reach Puppet's exec log output and therefore Puppet reports.
 # This script never writes secret values to any file or output.
+#
+# DNS provider credentials ($dns_provider in the desired state,
+# see docs/adr/0013-dns-providers.md) are handled differently:
+# they are never passed to wacs.exe as values. The provider
+# manifest (also secret-free) references vault entries; this
+# helper materializes those entries into win-acme's own secret
+# vault file (Secrets.Json.FilePath, DPAPI-encrypted exactly like
+# win-acme's ProtectedString with EncryptConfig=true) and wacs.exe
+# receives only vault://json/<key> references. Script-based
+# providers (OVH, custom scripts) read their credential files
+# themselves via the credential directory this helper substitutes
+# into the argument template. Provider secret values join the
+# redactor list, and the applied-state hash covers the manifest
+# plus credential file contents (hashed, never compared plain).
 param(
     [Parameter(Mandatory = $true)]
     [ValidateSet('Create', 'Test', 'TestAbsent', 'Cancel')]
@@ -71,6 +85,37 @@ function Get-SecretValue {
     return $value
 }
 
+function Get-DnsProviderManifest {
+    param($Config)
+    $dnsProvider = Get-Prop $Config 'dns_provider'
+    if (-not $dnsProvider) { return $null }
+    $manifestPath = Get-Prop $dnsProvider 'manifest_path'
+    if (-not $manifestPath -or -not (Test-Path -LiteralPath $manifestPath)) {
+        throw "DNS provider manifest not found: $manifestPath (declare the matching win_acme::plugin::* provider instance first)"
+    }
+    return [pscustomobject]@{
+        Manifest = (Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json)
+        Path     = $manifestPath
+    }
+}
+
+function Get-ProviderSecretFiles {
+    param($Manifest)
+    $files = @()
+    if (-not $Manifest) { return $files }
+    foreach ($entry in @(Get-Prop $Manifest 'vault_secrets')) {
+        $file = Get-Prop $entry 'file'
+        if ($file) { $files += $file }
+    }
+    $credentialFiles = Get-Prop $Manifest 'credential_files'
+    if ($credentialFiles) {
+        foreach ($prop in $credentialFiles.PSObject.Properties) {
+            if ($prop.Value) { $files += [string]$prop.Value }
+        }
+    }
+    return $files
+}
+
 function Get-CombinedHash {
     param([string]$Path, $Config)
     $bytes = [System.Text.Encoding]::UTF8.GetBytes((Get-Content -LiteralPath $Path -Raw).Trim())
@@ -84,11 +129,85 @@ function Get-CombinedHash {
                 $hash = $sha.ComputeHash([byte[]]($hash + $secretBytes))
             }
         }
+        # DNS provider: hash the manifest bytes plus every
+        # credential file it references, so rotating a provider
+        # credential (or changing provider configuration) changes
+        # the applied hash and re-creates exactly this renewal -
+        # values are only ever hashed, never compared in plain.
+        $providerInfo = Get-DnsProviderManifest $Config
+        if ($providerInfo) {
+            $manifestBytes = [System.Text.Encoding]::UTF8.GetBytes((Get-Content -LiteralPath $providerInfo.Path -Raw).Trim())
+            $hash = $sha.ComputeHash([byte[]]($hash + $manifestBytes))
+            foreach ($secretPath in (Get-ProviderSecretFiles $providerInfo.Manifest)) {
+                $secretBytes = [System.Text.Encoding]::UTF8.GetBytes((Get-SecretValue $secretPath))
+                $hash = $sha.ComputeHash([byte[]]($hash + $secretBytes))
+            }
+        }
         return ([System.BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
     }
     finally {
         $sha.Dispose()
     }
+}
+
+function Protect-SecretForVault {
+    param([string]$Secret)
+    # Same format win-acme's ProtectedString produces with
+    # EncryptConfig=true: "enc-" + Base64(DPAPI-LocalMachine(UTF8)).
+    Add-Type -AssemblyName System.Security -ErrorAction Stop
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Secret)
+    $protected = [System.Security.Cryptography.ProtectedData]::Protect(
+        $bytes, $null, [System.Security.Cryptography.DataProtectionScope]::LocalMachine)
+    return 'enc-' + [System.Convert]::ToBase64String($protected)
+}
+
+function Update-WinAcmeVault {
+    param([string]$Path, $VaultSecrets)
+    if (-not $VaultSecrets -or @($VaultSecrets).Count -eq 0) { return }
+    if (-not $Path) {
+        throw "Desired state has no secrets_json_path; cannot materialize DNS provider vault secrets."
+    }
+    $entries = @()
+    if (Test-Path -LiteralPath $Path) {
+        $rawVault = (Get-Content -LiteralPath $Path -Raw).Trim()
+        if ($rawVault) {
+            $parsed = $rawVault | ConvertFrom-Json
+            if ($null -ne $parsed) { $entries = @($parsed) }
+        }
+    }
+    foreach ($secretEntry in @($VaultSecrets)) {
+        $key = Get-Prop $secretEntry 'key'
+        $file = Get-Prop $secretEntry 'file'
+        if (-not $key -or -not $file) { continue }
+        $protectedValue = Protect-SecretForVault (Get-SecretValue $file)
+        $existing = $entries | Where-Object { (Get-Prop $_ 'Key') -ieq $key } | Select-Object -First 1
+        if ($existing) {
+            $existing.Secret = $protectedValue
+        }
+        else {
+            $entries += [pscustomobject]@{ Key = $key; Secret = $protectedValue }
+        }
+    }
+    $dir = Split-Path -Path $Path -Parent
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    # Build the JSON array entry by entry: ConvertTo-Json unwraps
+    # single-element arrays when piping on Windows PowerShell 5.1.
+    $jsonEntries = @()
+    foreach ($entry in $entries) {
+        $jsonEntries += ($entry | ConvertTo-Json -Compress -Depth 5)
+    }
+    $json = '[' + ($jsonEntries -join ',') + ']'
+    $tempPath = $Path + '.new'
+    Set-Content -LiteralPath $tempPath -Value $json -Encoding Ascii
+    if (Test-Path -LiteralPath $Path) {
+        Move-Item -LiteralPath $tempPath -Destination $Path -Force
+    }
+    else {
+        Rename-Item -LiteralPath $tempPath -NewName (Split-Path -Path $Path -Leaf)
+    }
+    Write-Output "win-acme secret vault updated at $Path (provider secret values are DPAPI-encrypted; not logged)."
 }
 
 function Find-AppliedPath {
@@ -107,6 +226,10 @@ function Redact-Line {
     }
     $Line = $Line -replace '(--pfxpassword\s+)\S+', '$1[REDACTED]'
     $Line = $Line -replace '(--pempassword\s+)\S+', '$1[REDACTED]'
+    # Generic credential-shaped arguments (DNS provider tokens,
+    # TSIG/Azure secrets, ...): the value after such a switch is
+    # never legitimate log content.
+    $Line = $Line -replace '(--[a-z0-9-]*(token|secret|password|apikey|api-key|credential)[a-z0-9-]*\s+)\S+', '$1[REDACTED]'
     return $Line
 }
 
@@ -188,6 +311,27 @@ function Test-DesiredState {
     if ($null -eq $renewal) {
         Write-Host "win-acme certificate '$(Get-Prop $Config 'friendly_name')': no matching win-acme renewal found; (re)creation required."
         return $false
+    }
+    $providerInfo = Get-DnsProviderManifest $Config
+    if ($providerInfo) {
+        $vaultSecrets = @(Get-Prop $providerInfo.Manifest 'vault_secrets')
+        if ($vaultSecrets.Count -gt 0) {
+            $vaultPath = Get-Prop $Config 'secrets_json_path'
+            $vaultKeys = @()
+            if ($vaultPath -and (Test-Path -LiteralPath $vaultPath)) {
+                $rawVault = (Get-Content -LiteralPath $vaultPath -Raw).Trim()
+                if ($rawVault) {
+                    $vaultKeys = @(($rawVault | ConvertFrom-Json) | ForEach-Object { Get-Prop $_ 'Key' })
+                }
+            }
+            foreach ($vaultSecret in $vaultSecrets) {
+                $expectedKey = Get-Prop $vaultSecret 'key'
+                if ($expectedKey -notin $vaultKeys) {
+                    Write-Host "win-acme certificate '$(Get-Prop $Config 'friendly_name')': DNS provider secret '$expectedKey' is not materialized in the win-acme vault at $vaultPath; (re)creation required."
+                    return $false
+                }
+            }
+        }
     }
     $stores = @(Get-Prop $Config 'stores')
     $commonName = Get-Prop $Config 'common_name'
@@ -277,7 +421,16 @@ function New-WacsArguments {
     }
     $commonName = Get-Prop $Config 'common_name'
     if ($commonName) { $argsList += @('--commonname', $commonName) }
-    $argsList += @('--validation', (Get-Prop $Config 'validation'))
+    $secrets = @()
+    $providerInfo = Get-DnsProviderManifest $Config
+    $providerManifest = $null
+    if ($providerInfo) { $providerManifest = $providerInfo.Manifest }
+    $effectiveValidation = Get-Prop $Config 'validation'
+    if ($providerManifest) {
+        $manifestValidation = Get-Prop $providerManifest 'validation'
+        if ($manifestValidation) { $effectiveValidation = $manifestValidation }
+    }
+    $argsList += @('--validation', $effectiveValidation)
     $argsList += @('--validationmode', (Get-Prop $Config 'validation_mode'))
     $webroot = Get-Prop $Config 'webroot'
     if ($webroot) { $argsList += @('--webroot', $webroot) }
@@ -285,11 +438,53 @@ function New-WacsArguments {
     if ($validationOptions) {
         foreach ($option in ($validationOptions.PSObject.Properties | Sort-Object Name)) {
             $optionValue = $option.Value
+            # Precompute the flag: in PowerShell the comma operator
+            # binds tighter than '+', so @('--' + $name, $value)
+            # would join flag+value into ONE string argument.
+            $optionFlag = '--' + $option.Name
             if ($optionValue -is [bool]) {
-                if ($optionValue) { $argsList += @('--' + $option.Name) }
+                if ($optionValue) { $argsList += @($optionFlag) }
             }
             else {
-                $argsList += @('--' + $option.Name, [string]$optionValue)
+                $argsList += @($optionFlag, [string]$optionValue)
+            }
+        }
+    }
+    if ($providerManifest) {
+        # Provider-owned arguments from the (secret-free) provider
+        # manifest written by win_acme::plugin::<provider>: vault
+        # references for native plugins, script paths/templates
+        # for script-based ones. {CredentialDir} and
+        # {PropagationDelaySeconds} in argument templates are
+        # substituted here; credential values never enter the
+        # argument list (script providers read their files).
+        $credentialDir = Get-Prop $providerManifest 'credential_dir'
+        $propagationDelay = Get-Prop $providerManifest 'propagation_delay_seconds'
+        $providerArguments = Get-Prop $providerManifest 'wacs_arguments'
+        if ($providerArguments) {
+            foreach ($option in ($providerArguments.PSObject.Properties | Sort-Object Name)) {
+                $optionValue = $option.Value
+                # See the validation_options loop: precompute the
+                # flag so flag and value stay separate arguments.
+                $optionFlag = '--' + $option.Name
+                if ($optionValue -is [bool]) {
+                    if ($optionValue) { $argsList += @($optionFlag) }
+                }
+                else {
+                    $optionText = [string]$optionValue
+                    if ($credentialDir) {
+                        $optionText = $optionText.Replace('{CredentialDir}', '"' + $credentialDir + '"')
+                    }
+                    if ($null -ne $propagationDelay) {
+                        $optionText = $optionText.Replace('{PropagationDelaySeconds}', [string]$propagationDelay)
+                    }
+                    $argsList += @($optionFlag, $optionText)
+                }
+            }
+        }
+        foreach ($secretFile in (Get-ProviderSecretFiles $providerManifest)) {
+            if (Test-Path -LiteralPath $secretFile) {
+                $secrets += (Get-Content -LiteralPath $secretFile -Raw).Trim()
             }
         }
     }
@@ -301,7 +496,6 @@ function New-WacsArguments {
     if (Get-Prop $Config 'reuse_privatekey') { $argsList += '--reuse-privatekey' }
     $stores = @(Get-Prop $Config 'stores')
     if ($stores.Count -gt 0) { $argsList += @('--store', ($stores -join ',')) }
-    $secrets = @()
     $keepExistingAdded = $false
     if ($stores -contains 'certificatestore') {
         $storeName = Get-Prop $Config 'certificate_store'
@@ -376,6 +570,15 @@ switch ($Mode) {
         if (-not $WacsExe -or -not (Test-Path -LiteralPath $WacsExe)) {
             throw "win-acme executable not found: $WacsExe. Install it with the win_acme Puppet class first."
         }
+        # Materialize DNS provider credentials into win-acme's
+        # DPAPI vault first: wacs.exe (and later scheduled
+        # renewals) resolve the vault://json/ references in the
+        # renewal arguments without any secret value ever entering
+        # a command line, renewal JSON, log or Puppet report.
+        $providerInfo = Get-DnsProviderManifest $config
+        if ($providerInfo) {
+            Update-WinAcmeVault (Get-Prop $config 'secrets_json_path') (Get-Prop $providerInfo.Manifest 'vault_secrets')
+        }
         $built = New-WacsArguments $config
         $result = Invoke-Wacs $built.Arguments $built.Secrets
         $result.Output | ForEach-Object { Write-Output $_ }
@@ -398,6 +601,21 @@ switch ($Mode) {
             if ($secretPath -and (Test-Path -LiteralPath $secretPath)) {
                 $secrets += (Get-Content -LiteralPath $secretPath -Raw).Trim()
             }
+        }
+        try {
+            $providerInfo = Get-DnsProviderManifest $config
+            if ($providerInfo) {
+                foreach ($secretPath in (Get-ProviderSecretFiles $providerInfo.Manifest)) {
+                    if (Test-Path -LiteralPath $secretPath) {
+                        $secrets += (Get-Content -LiteralPath $secretPath -Raw).Trim()
+                    }
+                }
+            }
+        }
+        catch {
+            # Test-DesiredState/Get-CombinedHash below re-reads the
+            # manifest and fails the test properly; here we only
+            # need best-effort redaction material.
         }
         try {
             if (Test-DesiredState $ConfigPath $config) { exit 0 } else { exit 1 }

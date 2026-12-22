@@ -36,12 +36,18 @@
 #   `<install_dir>\.puppet\secrets\` (redacted in reports) and the
 #   helper passes it to wacs.exe at runtime without ever printing
 #   it - wacs output is redacted before it reaches Puppet logs.
-#   DNS provider credentials and other plugin secrets must never
-#   be given to Puppet at all: use node-local credential files or
-#   the `script` validation/installation hooks (see
-#   $validation_options). Certificate private keys are likewise
-#   never handled by Puppet; with `source => 'csr'` the key file
-#   is referenced by path only.
+#   DNS provider credentials go through the `win_acme::plugin::*`
+#   defined types (`$dns_provider` below), never through this
+#   resource: providers accept them only as `Sensitive` values
+#   (Hiera-eyaml/Vault/ENC on the control side), write them only
+#   as redacted files, and the helper materializes them into
+#   win-acme's DPAPI-encrypted secret vault - wacs.exe receives
+#   `vault://json/<key>` references, never credential values, so
+#   nothing secret-shaped reaches command lines, renewal JSONs,
+#   logs or reports (see docs/dns-providers.md and
+#   docs/adr/0013-dns-providers.md). Certificate private keys are
+#   likewise never handled by Puppet; with `source => 'csr'` the
+#   key file is referenced by path only.
 #
 #   With `ensure => 'absent'` the renewal is cancelled with
 #   `wacs.exe --cancel` and the Puppet state artifacts are removed;
@@ -74,6 +80,20 @@
 #     validation_options => {
 #       'dnsscript' => 'C:\\win-acme\\dns.cmd',
 #     },
+#     installations   => [],
+#   }
+#
+# @example DNS-01 wildcard with a Cloudflare provider account
+#   win_acme::plugin::cloudflare { 'prod':
+#     api_token => Sensitive('eyaml:...'), # from ENC/Hiera, not literally
+#   }
+#
+#   win_acme::certificate { 'example.com':
+#     source          => 'manual',
+#     hosts           => ['example.com', '*.example.com'],
+#     validation      => 'cloudflare',
+#     validation_mode => 'dns-01',
+#     dns_provider    => 'cloudflare/prod',
 #     installations   => [],
 #   }
 #
@@ -175,7 +195,25 @@
 #   `--<key> <value>` (Boolean `true` passes a bare switch).
 #   Keys must match `\A[a-z][a-z0-9-]*\z`; keys that look like
 #   credentials (password, secret, token, api-key, private-key,
-#   credential) are rejected - configure those on the node instead.
+#   credential) are rejected - credentials belong in a
+#   `win_acme::plugin::*` provider (see $dns_provider), never here.
+# @param dns_provider
+#   DNS provider account (`<type>/<title>`), for example
+#   `'cloudflare/prod'`, `'azure/prod'`, `'rfc2136/internal'`,
+#   `'ovh/prod'` or `'script/custom'`, referencing one
+#   `win_acme::plugin::<type>` instance. Requires
+#   `validation_mode => 'dns-01'` and the matching plugin in
+#   $validation (`cloudflare`/`azure`/`rfc2136` for the native
+#   providers, `script` for `ovh`/`script`), requires the managed
+#   `settings.json` (`manage_config`), and takes over the
+#   provider-owned validation arguments (credentials as vault
+#   references, script paths/templates) - setting those keys in
+#   $validation_options together with $dns_provider fails
+#   compilation. Wildcard hosts are validated through the
+#   provider like any other DNS-01 name; propagation waiting is
+#   configured globally on the `win_acme` class
+#   (`$dns_prevalidate*`), challenge records are deleted by the
+#   provider after validation.
 # @param csr_plugin
 #   Key generation plugin (`--csr`): `rsa` or `ec`. Ignored for
 #   `source => 'csr'`, which uses the supplied key pair. Key size
@@ -274,6 +312,7 @@ define win_acme::certificate (
   Optional[Stdlib::Windowspath] $csr_file = undef,
   Optional[Stdlib::Windowspath] $pk_file = undef,
   Hash[String[1], Variant[String[1], Integer, Boolean]] $validation_options = {},
+  Optional[Win_acme::DnsProvider] $dns_provider = undef,
   Win_acme::CsrPlugin $csr_plugin = 'rsa',
   Boolean $ocsp_must_staple = false,
   Boolean $reuse_privatekey = false,
@@ -317,6 +356,15 @@ define win_acme::certificate (
   $effective_common_name = if $common_name { $common_name } else { $default_common_name }
   $effective_renewal_days = if $renewal_days { $renewal_days } else { $win_acme::renewal_days }
 
+  # $dns_provider is '<type>/<title>' (Win_acme::DnsProvider);
+  # the provider instance sanitizes its title the same way below
+  # when deriving directory/manifest names, so both sides agree.
+  $dns_provider_type = if $dns_provider { split($dns_provider, '/')[0] } else { undef }
+  $dns_provider_title = if $dns_provider { split($dns_provider, '/')[1] } else { undef }
+  $sanitized_dns_provider_title = if $dns_provider_title {
+    regsubst(downcase($dns_provider_title), '[^a-z0-9._-]', '_', 'G')
+  } else { undef }
+
   # Per-certificate ACME server (--baseuri). Keep the preset
   # mapping in sync with the win_acme class.
   $acme_server_url = $acme_server ? {
@@ -348,7 +396,7 @@ define win_acme::certificate (
     }
 
     $http_validations = ['selfhosting', 'filesystem', 'ftp', 'sftp', 'webdav', 'rest']
-    $dns_validations = ['manual', 'script', 'acme-dns', 'azure', 'cloudflare', 'digitalocean', 'dnsmadeeasy', 'dnsexit', 'dreamhost', 'godaddy', 'gcpdns', 'infomaniak', 'linode', 'lua', 'ns1', 'route53', 'simply', 'transip', 'alibaba', 'tencent']
+    $dns_validations = ['manual', 'script', 'acme-dns', 'azure', 'cloudflare', 'digitalocean', 'dnsmadeeasy', 'dnsexit', 'dreamhost', 'godaddy', 'gcpdns', 'infomaniak', 'linode', 'lua', 'ns1', 'rfc2136', 'route53', 'simply', 'transip', 'alibaba', 'tencent']
     if $validation_mode == 'http-01' and !($validation in $http_validations) {
       fail("win_acme::certificate[${title}]: validation plugin '${validation}' cannot serve http-01. Use one of: ${http_validations.join(', ')} (or a DNS plugin with validation_mode => 'dns-01').")
     }
@@ -370,7 +418,44 @@ define win_acme::certificate (
         fail("win_acme::certificate[${title}]: validation_options key '${key}' is invalid; keys must match \\A[a-z][a-z0-9-]*\\z (they are passed to wacs.exe as --<key>).")
       }
       if downcase($key) =~ /(password|secret|token|api[_-]?key|private[_-]?key|credential)/ {
-        fail("win_acme::certificate[${title}]: validation_options key '${key}' looks like a credential. Secrets must never be passed through Puppet; configure them in a node-local file or script instead (see docs/adr/0012-certificate-resource-implementation.md).")
+        fail("win_acme::certificate[${title}]: validation_options key '${key}' looks like a credential. Secrets must never be passed through Puppet manifests or reports; declare a win_acme::plugin::* provider and reference it with \$dns_provider instead (see docs/dns-providers.md).")
+      }
+    }
+
+    if $dns_provider {
+      $expected_validation = $dns_provider_type ? {
+        'cloudflare' => 'cloudflare',
+        'azure'      => 'azure',
+        'rfc2136'    => 'rfc2136',
+        'ovh'        => 'script',
+        'script'     => 'script',
+      }
+      if $validation_mode != 'dns-01' {
+        fail("win_acme::certificate[${title}]: \$dns_provider '${dns_provider}' validates through DNS-01; set validation_mode => 'dns-01' (got '${validation_mode}').")
+      }
+      if $validation != $expected_validation {
+        fail("win_acme::certificate[${title}]: \$dns_provider '${dns_provider}' uses the '${expected_validation}' validation plugin; set validation => '${expected_validation}' (got '${validation}').")
+      }
+      if !$win_acme::manage_config {
+        fail("win_acme::certificate[${title}]: \$dns_provider requires the managed settings.json (manage_config => true on the win_acme class): the managed file pins win-acme's secret-vault location and DPAPI encryption that provider credentials rely on.")
+      }
+      # Provider-owned arguments (vault references, script paths
+      # and templates) must not be duplicated through
+      # $validation_options - the helper would pass both.
+      $provider_managed_keys = [
+        'cloudflareapitoken',
+        'azuresubscriptionid', 'azureresourcegroupname', 'azurehostedzone',
+        'azureenvironment', 'azureusemsi', 'azuretenantid', 'azureclientid',
+        'azuresecret',
+        'serverhost', 'serverport', 'tsigkeyname', 'tsigkeysecret',
+        'tsigkeyalgorithm',
+        'dnsscript', 'dnscreatescript', 'dnsdeletescript',
+        'dnscreatescriptarguments', 'dnsdeletescriptarguments',
+        'dnsscriptparallelism',
+      ]
+      $conflicting_keys = $provider_managed_keys.filter |$managed_key| { $managed_key in $validation_options }
+      if !$conflicting_keys.empty {
+        fail("win_acme::certificate[${title}]: validation_options key(s) '${conflicting_keys.join(', ')}' are owned by \$dns_provider '${dns_provider}'; remove them and configure the provider through win_acme::plugin::${dns_provider_type} instead.")
       }
     }
 
@@ -429,6 +514,14 @@ define win_acme::certificate (
 
   contain win_acme::certificates # lint:ignore:relative_classname_inclusion
 
+  if $dns_provider {
+    contain win_acme::plugins # lint:ignore:relative_classname_inclusion
+  }
+
+  $provider_manifest_path = if $dns_provider {
+    "${win_acme::plugins::plugins_dir}\\${dns_provider_type}\\${sanitized_dns_provider_title}.json"
+  } else { undef }
+
   $install_dir = $win_acme::install_dir
   $wacs_exe = "${install_dir}\\wacs.exe"
   $powershell_exe = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -444,6 +537,16 @@ define win_acme::certificate (
   # outside Puppet); order against it only when it is in the catalog.
   $install_class_ref = if defined(Class['win_acme::install']) { Class['win_acme::install'] } else { undef }
   $install_order = $install_class_ref ? { undef => [], default => [$install_class_ref] }
+
+  # Ordering against the provider manifest (which itself orders
+  # against its credential files and plugin package) guarantees
+  # the provider account is fully on the node before wacs.exe
+  # runs. Referencing the manifest file also fails compilation
+  # when the provider instance was never declared.
+  $provider_order = $provider_manifest_path ? {
+    undef   => [],
+    default => [File[$provider_manifest_path]],
+  }
 
   if $ensure == 'present' {
     $desired_state = {
@@ -486,6 +589,14 @@ define win_acme::certificate (
       'renewal_days'          => $effective_renewal_days,
       'client_name'           => $win_acme::client_name,
       'wacs_exe'              => $wacs_exe,
+      'secrets_json_path'     => $win_acme::certificates::secrets_json_path,
+      'dns_provider'          => if $dns_provider {
+        {
+          'type'           => $dns_provider_type,
+          'title'          => $dns_provider_title,
+          'manifest_path'  => $provider_manifest_path,
+        }
+      } else { undef },
     }
 
     file { $state_file:
@@ -514,7 +625,7 @@ define win_acme::certificate (
       unless    => "${powershell_prefix} -Mode Test -ConfigPath \"${state_file}\"",
       timeout   => $exec_timeout,
       logoutput => true,
-      require   => $install_order + [File[$state_file], File[$pfx_secret_path], File[$pem_secret_path], Class['win_acme::certificates']],
+      require   => $install_order + $provider_order + [File[$state_file], File[$pfx_secret_path], File[$pem_secret_path], Class['win_acme::certificates']],
     }
   } else {
     $cancel_parts = [

@@ -13,8 +13,10 @@ ADRs are the reasoning.
 | Install class (private) | `manifests/install.pp` | Release resolution, verified download + extraction into `.cache`, marker file, scheduled task, removal |
 | Config class (private) | `manifests/config.pp` | `settings.json` file resource |
 | Certificate type | `manifests/certificate.pp` | One resource per win-acme renewal (title = friendly name); desired-state JSON + guarded exec |
-| Certificate setup (private) | `manifests/certificates.pp`, `files/win-acme-certificate.ps1` | Deploys the PowerShell helper that builds `wacs.exe` arguments, redacts secrets from output and guards idempotence |
-| Data types | `types/*.pp` | `Arch`, `Version`, `Source`, `Validation`, `StorePlugin`, `CsrPlugin`, `Hostname`, `Checksum`, `DownloadUrl`, `Email` aliases |
+| Certificate setup (private) | `manifests/certificates.pp`, `files/win-acme-certificate.ps1` | Deploys the PowerShell helper that builds `wacs.exe` arguments, materializes DNS credentials into win-acme's DPAPI vault, redacts secrets from output and guards idempotence |
+| DNS providers | `manifests/plugin/*.pp` | One defined type per provider (`win_acme::plugin::cloudflare|azure|rfc2136|ovh|script`, title = per-client account): Sensitive credential files + secret-free manifest; native plugin ZIPs via the private `win_acme::plugin::package` defined type |
+| Plugin setup (private) | `manifests/plugins.pp`, `files/dns-ovh.ps1` | Provider manifest/credential/plugin-cache directories and the shipped OVH DNS script (OVH has no native win-acme plugin) |
+| Data types | `types/*.pp` | `Arch`, `Version`, `Source`, `Validation`, `StorePlugin`, `CsrPlugin`, `Hostname`, `Checksum`, `DownloadUrl`, `Email`, `DnsProvider`, `AzureEnvironment`, `TsigAlgorithm`, `OvhEndpoint` aliases |
 | Hiera data | `hiera.yaml`, `data/` | `win_acme::releases` table (URL + SHA-256 per arch) |
 | Template | `templates/settings.json.epp` | `settings.json` rendering (valid JSON) |
 | Facts | `lib/facter/*.rb` | `win_acme_version`, `win_acme_installed` (read-only) |
@@ -76,6 +78,24 @@ rotation) heals. Passwords arrive as `Sensitive` file content
 under `<install_dir>\.puppet\secrets\` and are redacted from all
 helper output before it can reach a Puppet report.
 
+DNS-01 providers (ADR 0013, [dns-providers.md](dns-providers.md)):
+a certificate's `$dns_provider` points at a
+`win_acme::plugin::<type>` instance, which publishes a
+secret-free manifest (validation plugin + wacs arguments incl.
+`vault://json/...` references) and writes credentials only as
+Sensitive files. The helper DPAPI-encrypts vault-backed
+credentials into win-acme's own `secrets.json` (the managed
+`settings.json` pins its path under `.puppet\secrets\` and
+forces `EncryptConfig`), so wacs.exe — including the scheduled
+renewal task — resolves references without ever seeing secret
+values on a command line. The applied hash also covers the
+provider manifest/credential files, and Test mode requires the
+vault keys present. Script-based providers (OVH, custom) receive
+only a credential-directory path and read their files
+themselves. Native plugins (Cloudflare/Azure/RFC2136) are
+separate-download ZIPs deployed checksum-verified from the
+`win_acme::plugin_releases` Hiera table.
+
 ## Trust and safety notes
 
 * Downloads are HTTPS/`puppet://`-only and SHA-256 verified
@@ -83,13 +103,16 @@ helper output before it can reach a Puppet report.
   values require an explicit checksum. A mismatch fails the run
   before the previous installation is touched (ADR 0010).
 * The module stores no secrets in catalogs or reports beyond
-  `Sensitive` export passwords, which Puppet writes as redacted
-  file content and the helper redacts from wacs output (ADR 0012).
-  ACME account keys and DNS credentials belong to win-acme's own
-  state / node-local files and must never be placed in Puppet
-  manifests; `validation_options` credential-shaped keys are
-  refused at compile time. `$account_email` is a
-  contact/notification address, not account state (ADR 0011).
+  `Sensitive` values (export passwords since ADR 0012, DNS
+  provider credentials since ADR 0013), which Puppet writes as
+  redacted file content and the helper redacts from wacs output.
+  DNS credentials reach wacs.exe only as `vault://json/...`
+  references into win-acme's DPAPI vault — never on command
+  lines, in renewal JSONs, logs or reports — and are refused in
+  `win_acme::certificate` parameters/`validation_options` at
+  compile time. ACME account keys belong to win-acme's own
+  state; `$account_email` is a contact/notification address,
+  not account state (ADR 0011).
 * Upgrades replace only program files from the release ZIP (which
   contains no `settings.json`); `manage_config => false` leaves an
   existing `settings.json` fully untouched.

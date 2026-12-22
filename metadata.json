@@ -1,6 +1,6 @@
 {
   "name": "kfrlabs-win_acme",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "author": "kfrlabs",
   "summary": "Manages win-acme (wacs), a Windows ACMEv2 client, with Puppet",
   "license": "Apache-2.0",

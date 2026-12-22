@@ -20,19 +20,31 @@ class win_acme::config {
     []
   }
 
+  # Keep this formula in sync with
+  # win_acme::certificates::$secrets_json_path: the certificate
+  # helper materializes DNS provider credentials into exactly the
+  # vault file win-acme is configured to read here.
+  $secrets_json_path = "${win_acme::install_dir}\\.puppet\\secrets\\win-acme-secrets.json"
+
   file { $settings_file:
     ensure  => file,
     content => epp('win_acme/settings.json.epp', {
-      'client_name_json'            => to_json($win_acme::client_name),
-      'acme_server_json'            => to_json($win_acme::acme_server_url),
-      'acme_server_test_json'       => to_json($win_acme::acme_server_test_url),
-      'proxy_url_json'              => to_json(pick($win_acme::proxy_url, '[System]')),
-      'version_check'               => $win_acme::version_check,
-      'renewal_days'                => $win_acme::renewal_days,
-      'rsa_key_bits'                => $win_acme::rsa_key_bits,
-      'ec_curve_json'               => to_json($win_acme::ec_curve),
-      'private_key_exportable'      => $win_acme::private_key_exportable,
-      'notification_receivers_json' => to_json($notification_receivers),
+      'client_name_json'               => to_json($win_acme::client_name),
+      'acme_server_json'               => to_json($win_acme::acme_server_url),
+      'acme_server_test_json'          => to_json($win_acme::acme_server_test_url),
+      'proxy_url_json'                 => to_json(pick($win_acme::proxy_url, '[System]')),
+      'version_check'                  => $win_acme::version_check,
+      'renewal_days'                   => $win_acme::renewal_days,
+      'rsa_key_bits'                   => $win_acme::rsa_key_bits,
+      'ec_curve_json'                  => to_json($win_acme::ec_curve),
+      'private_key_exportable'         => $win_acme::private_key_exportable,
+      'notification_receivers_json'    => to_json($notification_receivers),
+      'dns_prevalidate'                => $win_acme::dns_prevalidate,
+      'dns_prevalidate_retry_count'    => $win_acme::dns_prevalidate_retry_count,
+      'dns_prevalidate_retry_interval' => $win_acme::dns_prevalidate_retry_interval,
+      'dns_servers_json'               => to_json($win_acme::dns_servers),
+      'script_timeout'                 => $win_acme::script_timeout,
+      'secrets_json_path_json'         => to_json($secrets_json_path),
     }),
   }
 }
