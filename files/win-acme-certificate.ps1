@@ -4,8 +4,10 @@
 # Modes:
 #   Create      Build the unattended wacs.exe command line from the
 #               Puppet-managed desired-state JSON passed via
-#               -ConfigPath, run it, and record an "applied" hash
-#               marker next to the state file.
+#               -ConfigPath, run it (pre-renewal hook before,
+#               post-renewal hook after the applied marker is
+#               recorded), and record an "applied" hash marker
+#               next to the state file.
 #   Test        Exit 0 only when the applied marker matches the
 #               desired state (including secret file contents,
 #               hashed - never compared in plain text), a matching
@@ -172,12 +174,67 @@ function Split-ArgumentString {
     return $result
 }
 
-function Invoke-PreRenewalScript {
-    param($Config, [string[]]$Secrets, [string]$ScriptPath)
-    if (-not (Test-Path -LiteralPath $ScriptPath)) {
-        throw "Pre-renewal script not found: $ScriptPath (managed outside Puppet)"
+function Get-CommonName {
+    param($Cert)
+    $subject = $Cert.Subject
+    if ($subject -match '(^|,\s*)CN=([^,]+)') {
+        return $Matches[2].Trim()
     }
-    $argumentsText = [string](Get-Prop $Config 'pre_renewal_script_parameters')
+    return $subject
+}
+
+function Resolve-IssuedCertificate {
+    param($Config)
+    # Best-effort resolution of the just-issued certificate for
+    # post-renewal hook placeholders: friendly name first, then
+    # common name, newest NotAfter wins (same matching as the
+    # deployment engine). Returns $null when no store copy can
+    # be found (e.g. PFX/PEM-file-only stores); callers then
+    # substitute empty placeholder values. Public properties
+    # only - key material is never touched.
+    $friendlyName = Get-Prop $Config 'friendly_name'
+    $commonName = Get-Prop $Config 'common_name'
+    if (-not $commonName) {
+        $hosts = @(Get-Prop $Config 'hosts')
+        if ($hosts.Count -gt 0) { $commonName = $hosts[0] }
+    }
+    $byFriendly = @()
+    $byCommonName = @()
+    foreach ($storePath in @('LocalMachine\My', 'LocalMachine\WebHosting', 'CurrentUser\My')) {
+        $parts = $storePath -split '\\'
+        try {
+            $location = [System.Security.Cryptography.X509Certificates.StoreLocation]$parts[0]
+            $store = New-Object System.Security.Cryptography.X509Certificates.X509Store($parts[1], $location)
+            $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+        }
+        catch {
+            continue
+        }
+        try {
+            foreach ($cert in $store.Certificates) {
+                if ($friendlyName -and $cert.FriendlyName -eq $friendlyName) {
+                    $byFriendly += $cert
+                }
+                elseif ($commonName -and (Get-CommonName $cert) -eq $commonName) {
+                    $byCommonName += $cert
+                }
+            }
+        }
+        finally {
+            $store.Close()
+        }
+    }
+    $candidates = if ($byFriendly.Count -gt 0) { $byFriendly } else { $byCommonName }
+    if ($candidates.Count -eq 0) { return $null }
+    return ($candidates | Sort-Object NotAfter -Descending | Select-Object -First 1)
+}
+
+function Invoke-PreRenewalScript {
+    param($Config, [string[]]$Secrets, [string]$ScriptPath, [string]$Label = 'pre-renewal', [string]$ParametersProp = 'pre_renewal_script_parameters', [hashtable]$ExtraContext = @{})
+    if (-not (Test-Path -LiteralPath $ScriptPath)) {
+        throw "$Label script not found: $ScriptPath (managed outside Puppet)"
+    }
+    $argumentsText = [string](Get-Prop $Config $ParametersProp)
     $commonName = Get-Prop $Config 'common_name'
     if (-not $commonName) {
         $hosts = @(Get-Prop $Config 'hosts')
@@ -186,8 +243,11 @@ function Invoke-PreRenewalScript {
     $argumentsText = $argumentsText.Replace('{FriendlyName}', [string](Get-Prop $Config 'friendly_name'))
     $argumentsText = $argumentsText.Replace('{CommonName}', [string]$commonName)
     $argumentsText = $argumentsText.Replace('{RenewalId}', [string](Get-Prop $Config 'renewal_id'))
+    foreach ($key in $ExtraContext.Keys) {
+        $argumentsText = $argumentsText.Replace('{' + $key + '}', [string]$ExtraContext[$key])
+    }
     $hookArgs = @(Split-ArgumentString $argumentsText)
-    Write-Output "Running pre-renewal script: $ScriptPath $argumentsText"
+    Write-Output "Running $Label script: $ScriptPath $argumentsText"
     $previousPreference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
@@ -204,10 +264,10 @@ function Invoke-PreRenewalScript {
     }
     foreach ($line in @($rawOutput)) {
         $text = Redact-Line ([string]$line) $Secrets
-        if ($text) { Write-Output "  pre-renewal: $text" }
+        if ($text) { Write-Output "  ${Label}: $text" }
     }
     if ($exitCode -ne 0) {
-        throw "Pre-renewal script '$ScriptPath' failed with exit code $exitCode; certificate creation aborted."
+        throw "$Label script '$ScriptPath' failed with exit code $exitCode."
     }
 }
 
@@ -731,6 +791,22 @@ switch ($Mode) {
         }
         $appliedPath = Find-AppliedPath $ConfigPath
         Set-Content -LiteralPath $appliedPath -Value (Get-CombinedHash $ConfigPath $config) -Encoding Ascii
+        # Post-renewal hook (Puppet-driven path; the scheduled
+        # wrapper runs the same script after scheduled renewals
+        # that changed the thumbprint). The applied marker is
+        # already written, so a failing hook fails this run
+        # visibly WITHOUT causing a re-issuance on the next run
+        # (Test mode passes; the hook is not re-run).
+        $postRenewalScript = Get-Prop $config 'post_renewal_script'
+        if ($postRenewalScript) {
+            $issuedCert = Resolve-IssuedCertificate $config
+            $postContext = @{
+                CertThumbprint = if ($issuedCert) { $issuedCert.Thumbprint } else { '' }
+                CertSubject    = if ($issuedCert) { $issuedCert.Subject } else { '' }
+                CertNotAfter   = if ($issuedCert) { $issuedCert.NotAfter.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { '' }
+            }
+            Invoke-PreRenewalScript $config $built.Secrets ([string]$postRenewalScript) -Label 'post-renewal' -ParametersProp 'post_renewal_script_parameters' -ExtraContext $postContext
+        }
         Write-Output "win-acme certificate '$(Get-Prop $config 'friendly_name')' created or updated from desired state $ConfigPath"
     }
     'Test' {

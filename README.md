@@ -29,7 +29,7 @@ but is written specifically for Windows and the win-acme plugin model.
 Windows-specific operations (archive extraction) use PowerShell, and
 Bolt tasks are provided for ad-hoc renewal operations.
 
-**Status: 0.5.0 — installation, configuration, certificates, DNS providers and certificate deployment.**
+**Status: 0.6.0 — installation, configuration, certificates, DNS providers, certificate deployment, automatic renewal and certificate monitoring.**
 This release installs a pinned win-acme release (idempotent,
 checksum-verified, upgradeable/downgradable by changing `$version`),
 manages `settings.json` (ACME server incl. Let's Encrypt
@@ -56,7 +56,18 @@ copies, PFX/PEM exports and private-key ACLs plus modular
 IIS/Exchange/RDS/LDAPS/custom-script integrations, all
 change-triggered (including from scheduled renewals) -
 see [ADR 0014](docs/adr/0014-certificate-deployment.md)
-and [docs/deployment.md](docs/deployment.md).
+and [docs/deployment.md](docs/deployment.md). This release adds the
+automatic-renewal wrapper and certificate monitoring
+([ADR 0015](docs/adr/0015-renewal-wrapper-monitoring-facts.md),
+[docs/renewal-monitoring.md](docs/renewal-monitoring.md)): the
+daily scheduled task now runs `win-acme-renew.ps1` by default
+(single-instance lock, bounded retries with backoff, timestamped
+logs, `status.json`, global and per-certificate pre/post-renewal
+hooks - due/changed certificates only), plus the structured
+`win_acme_certificates` / `win_acme_renewal_status` Facter facts
+(subject, SANs, issuer, expiry, thumbprint, status at
+configurable warning/critical thresholds - never private keys)
+and a `win_acme::status` Bolt task.
 
 ## Setup
 
@@ -98,8 +109,13 @@ Module dependencies (see `metadata.json`):
   upgrades never overwrite `settings.json` (the release ZIP ships
   only `settings_default.json`).
 * Manages the daily scheduled task `<client_name> renewal`
-  (default `win-acme renewal`, 09:00) running `wacs.exe --renew`.
-  Disable with `manage_scheduled_task => false`.
+  (default `win-acme renewal`, 09:00) running the renewal wrapper
+  `win-acme-renew.ps1` (locking, retries with backoff, hooks,
+  logs, `status.json` under `<install_dir>\.puppet\renewal\`);
+  `scheduled_task_use_wrapper => false` restores a bare
+  `wacs.exe --renew` task. Disable with
+  `manage_scheduled_task => false`. See
+  [docs/renewal-monitoring.md](docs/renewal-monitoring.md).
 * With `ensure => 'absent'`, removes the scheduled task first, then
   `install_dir` recursively. win-acme state under
   `%programdata%\win-acme\...` (accounts, renewals) is preserved.
@@ -246,6 +262,9 @@ bolt task run win_acme::list --nodes <node>
 # Deploy one certificate deployment now (or only test for changes)
 bolt task run win_acme::deploy manifestpath='C:\\Program Files\\win-acme\\.puppet\\deployments\\iis\\web.json' --nodes <node>
 bolt task run win_acme::deploy mode=Test manifestpath=... --nodes <node>
+
+# Report certificate expiry/status + last renewal run (read-only)
+bolt task run win_acme::status --nodes <node>
 ```
 
 ### Certificates
@@ -448,9 +467,13 @@ win_acme::deployment::exchange { 'mail':
 ```
 
 Pre/post-deployment hooks run only on actual change;
-`pre_renewal_script` on `win_acme::certificate` runs
-before Puppet-driven creation. Export passwords are
-`Sensitive` only. See `examples/deployment-*.pp`.
+`pre_renewal_script` / `post_renewal_script` on
+`win_acme::certificate` run before/after Puppet-driven
+creation and (wrapper-gated: due / thumbprint-changed only)
+around scheduled renewals, complemented by the class-level
+`renewal_pre_hook` / `renewal_post_hook`. Export passwords are
+`Sensitive` only. See `examples/deployment-*.pp` and
+`examples/renewal-monitoring.pp`.
 
 ## Reference
 
@@ -459,6 +482,7 @@ before Puppet-driven creation. Export passwords are
 * [Architecture overview](docs/architecture.md)
 * [DNS providers and authentication](docs/dns-providers.md)
 * [Certificate deployment](docs/deployment.md)
+* [Automatic renewal and certificate monitoring](docs/renewal-monitoring.md)
 * Architecture Decision Records: [docs/adr/](docs/adr/)
 
 ## Limitations
@@ -510,9 +534,11 @@ before Puppet-driven creation. Export passwords are
 * If extraction is interrupted mid-way, delete
   `<install_dir>\.cache\win-acme.zip` to force a verified
   re-download/re-extraction on the next run (ADR 0010).
-* The `win_acme_version` / `win_acme_installed` facts check the
-  default install directory; they do not follow a custom
-  `$install_dir`.
+* The `win_acme_version` / `win_acme_installed` /
+  `win_acme_certificates` / `win_acme_renewal_status` facts check
+  the default install directory; put a custom `$install_dir` in
+  the agent's `WIN_ACME_INSTALL_DIR` environment variable so
+  they follow it.
 
 ## Development
 

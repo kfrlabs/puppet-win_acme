@@ -33,9 +33,32 @@ describe 'win_acme' do
       its(:content) { is_expected.to include('"ClientName": "win-acme"') }
     end
 
+    # rubocop:disable RSpec/RepeatedExampleGroupBody -- different commands/files, same matcher
     describe command('powershell.exe -NoProfile -NonInteractive -Command "if (Get-ScheduledTask -TaskName \'win-acme renewal\' -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"') do
       its(:exit_status) { is_expected.to eq(0) }
     end
+
+    # Renewal wrapper + monitoring data source (ADR 0015): the
+    # scheduled task invokes the wrapper, which owns
+    # .puppet\renewal\ (config, status, logs at runtime).
+    describe file('C:\\Program Files\\win-acme\\.puppet\\win-acme-renew.ps1') do
+      it { is_expected.to be_file }
+    end
+
+    describe file('C:\\Program Files\\win-acme\\.puppet\\win-acme-facts.ps1') do
+      it { is_expected.to be_file }
+    end
+
+    describe file('C:\\Program Files\\win-acme\\.puppet\\renewal\\renewal-config.json') do
+      it { is_expected.to be_file }
+      its(:content) { is_expected.to include('"max_attempts":3') }
+      its(:content) { is_expected.to include('"warning_days":30') }
+    end
+
+    describe command('powershell.exe -NoProfile -NonInteractive -Command "$t = Get-ScheduledTask -TaskName \'win-acme renewal\'; if ($t.Actions[0].Arguments -match \'win-acme-renew\.ps1\') { exit 0 } else { exit 1 }"') do
+      its(:exit_status) { is_expected.to eq(0) }
+    end
+    # rubocop:enable RSpec/RepeatedExampleGroupBody
   end
 
   context 'when downgrading to the previous official release' do

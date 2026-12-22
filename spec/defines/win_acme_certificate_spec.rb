@@ -117,6 +117,8 @@ describe 'win_acme::certificate' do
         'deployment_engine_path' => nil,
         'pre_renewal_script' => nil,
         'pre_renewal_script_parameters' => nil,
+        'post_renewal_script' => nil,
+        'post_renewal_script_parameters' => nil,
       )
     }
 
@@ -925,5 +927,37 @@ describe 'win_acme::certificate' do
     end
 
     it { is_expected.to compile.and_raise_error(%r{\$pre_renewal_script_parameters is set but \$pre_renewal_script is not}) }
+  end
+
+  context 'with a post-renewal script' do
+    let(:params) do
+      {
+        source: 'manual',
+        hosts: ['example.com'],
+        installations: [],
+        post_renewal_script: 'C:\\win-acme\\post.ps1',
+        post_renewal_script_parameters: '{FriendlyName} {CertThumbprint} {CertNotAfter}',
+      }
+    end
+
+    it { is_expected.to compile.with_all_deps }
+
+    it 'records the post-renewal hook in the desired state for helper and wrapper' do
+      state = desired_state
+      expect(state['post_renewal_script']).to eq('C:\\win-acme\\post.ps1')
+      expect(state['post_renewal_script_parameters']).to eq('{FriendlyName} {CertThumbprint} {CertNotAfter}')
+    end
+  end
+
+  context 'with post-renewal parameters but no script' do
+    let(:params) do
+      {
+        source: 'manual',
+        hosts: ['example.com'],
+        post_renewal_script_parameters: '{FriendlyName}',
+      }
+    end
+
+    it { is_expected.to compile.and_raise_error(%r{\$post_renewal_script_parameters is set but \$post_renewal_script is not}) }
   end
 end

@@ -128,18 +128,57 @@ class win_acme::install {
     }
 
     if $win_acme::manage_scheduled_task {
+      # The puppetlabs/scheduled_task type exposes triggers (incl.
+      # random_delay, compatibility >= 2) but no restart/time-limit
+      # settings; retries, locking, logging and hooks therefore
+      # live in the renewal wrapper (win_acme::renewal), which the
+      # task invokes by default. $scheduled_task_use_wrapper =>
+      # false restores the bare `wacs.exe --renew` task.
+      $use_wrapper = $win_acme::scheduled_task_use_wrapper
+      # Keep this formula in sync with win_acme::renewal::$wrapper_path:
+      # this class is evaluated before win_acme::renewal is contained
+      # (see win_acme::config for the same pattern), so the class
+      # variable is not available here yet.
+      $wrapper_path = if $use_wrapper { "${install_dir}\\.puppet\\win-acme-renew.ps1" } else { undef }
+      $powershell_exe = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+      $task_command = if $use_wrapper { $powershell_exe } else { $wacs_exe }
+      $task_arguments = if $use_wrapper {
+        "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File \"${wrapper_path}\""
+      } else {
+        '--renew'
+      }
+      $task_description = if $use_wrapper {
+        'win-acme unattended renewal via win-acme-renew.ps1 (retries, hooks, logging; managed by Puppet win_acme module)'
+      } else {
+        'win-acme unattended renewal (managed by Puppet win_acme module)'
+      }
+      $random_delay_part = if $win_acme::scheduled_task_random_delay {
+        { 'random_delay' => $win_acme::scheduled_task_random_delay }
+      } else {
+        {}
+      }
+      $task_trigger = {
+        'schedule'   => 'daily',
+        'every'      => 1,
+        'start_time' => $win_acme::scheduled_task_time,
+      } + $random_delay_part
+      $wrapper_require = if $use_wrapper {[File[$wrapper_path]] } else {[] }
+      $base_require = if $archive_resource {[$archive_resource] } else {[] }
+      $task_require = $base_require + $wrapper_require
+      # random_delay needs task scheduler compatibility >= 2;
+      # only pin it then, so the default task keeps its
+      # provider-default compatibility level.
+      $task_compatibility = if $win_acme::scheduled_task_random_delay { 4 } else { undef }
+
       scheduled_task { $scheduled_task_name:
-        ensure      => present,
-        enabled     => true,
-        command     => $wacs_exe,
-        arguments   => '--renew',
-        description => 'win-acme unattended renewal (managed by Puppet win_acme module)',
-        trigger     => {
-          'schedule'   => 'daily',
-          'every'      => 1,
-          'start_time' => $win_acme::scheduled_task_time,
-        },
-        require     => $archive_resource,
+        ensure        => present,
+        enabled       => $win_acme::scheduled_task_enabled,
+        command       => $task_command,
+        arguments     => $task_arguments,
+        description   => $task_description,
+        trigger       => $task_trigger,
+        compatibility => $task_compatibility,
+        require       => $task_require,
       }
     }
   }

@@ -24,6 +24,10 @@
 #     helper's deployment wiring + pre-renewal hook.
 #     Creates and removes its own throwaway certificates, site
 #     and ACL grants under C:\Temp\win_acme_test\deploy\.
+#  6. Renewal wrapper (win-acme-renew.ps1) + facts helper
+#     (win-acme-facts.ps1): success status/log, global pre-hook
+#     abort, per-certificate pre-hook for a due (missing)
+#     certificate, and facts JSON without secret material.
 $ErrorActionPreference = 'Continue'
 $dir = 'C:\Temp\win_acme_test'
 $failures = 0
@@ -34,7 +38,7 @@ function Check {
 }
 
 # --- 1. Parse ------------------------------------------------------------
-foreach ($file in @('dns-ovh.ps1', 'win-acme-certificate.ps1', 'win-acme-deploy.ps1', 'deploy-hook-pre.example.ps1', 'deploy-hook-post.example.ps1', 'deploy-script.example.ps1')) {
+foreach ($file in @('dns-ovh.ps1', 'win-acme-certificate.ps1', 'win-acme-deploy.ps1', 'win-acme-renew.ps1', 'win-acme-facts.ps1', 'deploy-hook-pre.example.ps1', 'deploy-hook-post.example.ps1', 'deploy-script.example.ps1')) {
     $tokens = $null; $errors = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $dir $file), [ref]$tokens, [ref]$errors)
     Check "parse $file" ($null -eq $errors -or $errors.Count -eq 0) (($errors | ForEach-Object { $_.Message }) -join '; ')
@@ -759,6 +763,102 @@ foreach ($thumbToRemove in $depThumbs) {
 }
 & icacls.exe $webKeyFile /remove:g 'BUILTIN\Users' 2>$null | Out-Null
 Write-Output 'deployment test cleanup done'
+
+# --- 6. Renewal wrapper + facts helper --------------------------------------
+# Uses the compiled argv stub as fake wacs.exe (exit 0). The stub
+# issues no certificate, so per-certificate post hooks (gated on a
+# thumbprint change) are covered by code inspection + local pwsh
+# tests, while pre-hook/abort/status behaviour is exercised here.
+$renewalDir = Join-Path $dir 'renewal'
+$renewalStateDir = Join-Path $renewalDir 'certificates'
+$renewalLogDir = Join-Path $renewalDir 'logs'
+New-Item -ItemType Directory -Path $renewalStateDir, $renewalLogDir -Force | Out-Null
+$wrapperPath = Join-Path $dir 'win-acme-renew.ps1'
+$factsPath = Join-Path $dir 'win-acme-facts.ps1'
+
+function New-RenewalConfig {
+    param([hashtable]$Overrides = @{})
+    $cfg = [ordered]@{
+        wacs_exe            = $stubExe
+        state_dir           = $renewalStateDir
+        renewal_dir         = $renewalDir
+        log_dir             = $renewalLogDir
+        status_path         = (Join-Path $renewalDir 'status.json')
+        renewal_days        = 55
+        max_attempts        = 3
+        retry_delay_minutes = 0
+        log_retention_days  = 90
+        warning_days        = 30
+        critical_days       = 7
+    }
+    foreach ($key in $Overrides.Keys) { $cfg[$key] = $Overrides[$key] }
+    $cfgPath = Join-Path $renewalDir 'renewal-config.json'
+    ($cfg | ConvertTo-Json -Depth 5) | Set-Content $cfgPath -Encoding Ascii
+    return $cfgPath
+}
+
+function Invoke-Wrapper {
+    param([string]$CfgPath)
+    $out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $wrapperPath -ConfigPath $CfgPath 2>&1
+    return [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($out -join "`n") }
+}
+
+if ((Test-Path $stubExe) -and (Test-Path $wrapperPath)) {
+    # 6.1 Per-certificate pre-hook for a due (missing) certificate + success status.
+    $certPreHook = Join-Path $renewalDir 'cert-pre.ps1'
+    @'
+param([string]$FriendlyName)
+Add-Content -Path (Join-Path $PSScriptRoot 'cert-pre.log') -Value $FriendlyName -Encoding Ascii
+'@ | Set-Content $certPreHook -Encoding Ascii
+    $renewalState = [ordered]@{
+        friendly_name               = 'renewal.example.com'
+        renewal_id                  = $null
+        common_name                 = 'renewal.example.com'
+        hosts                       = @('renewal.example.com')
+        stores                      = @('certificatestore')
+        certificate_store           = $null
+        renewal_days                = 55
+        pre_renewal_script          = $certPreHook
+        pre_renewal_script_parameters = '{FriendlyName}'
+        post_renewal_script         = $null
+        post_renewal_script_parameters = $null
+    }
+    ($renewalState | ConvertTo-Json -Depth 5) | Set-Content (Join-Path $renewalStateDir 'renewal.example.com.json') -Encoding Ascii
+    $cfgPath = New-RenewalConfig
+    $run1 = Invoke-Wrapper $cfgPath
+    $status1 = Get-Content (Join-Path $renewalDir 'status.json') -Raw | ConvertFrom-Json
+    Check 'wrapper success exits 0' ($run1.Code -eq 0) $run1.Text
+    Check 'wrapper status result success' ($status1.result -eq 'success') ($status1 | ConvertTo-Json -Compress)
+    Check 'wrapper status attempts 1' ($status1.attempts -eq 1)
+    $certPreLines = @(Get-Content (Join-Path $renewalDir 'cert-pre.log') -ErrorAction SilentlyContinue)
+    Check 'due cert pre-hook ran with substituted name' ($certPreLines.Count -eq 1 -and $certPreLines[0] -eq 'renewal.example.com') ($certPreLines -join ';')
+    Check 'wrapper status cert pre_hook ok + missing' ($status1.certificates.'renewal.example.com'.pre_hook -eq 'ok' -and $status1.certificates.'renewal.example.com'.status -eq 'missing')
+    Check 'wrapper wrote a log file' (@(Get-ChildItem $renewalLogDir -Filter 'win-acme-renew-*.log').Count -ge 1)
+
+    # 6.2 Global pre-hook failure aborts before wacs.exe.
+    $globalPreFail = Join-Path $renewalDir 'global-pre-fail.ps1'
+    @'
+exit 3
+'@ | Set-Content $globalPreFail -Encoding Ascii
+    $cfgPath2 = New-RenewalConfig @{ pre_hook = $globalPreFail }
+    $run2 = Invoke-Wrapper $cfgPath2
+    $status2 = Get-Content (Join-Path $renewalDir 'status.json') -Raw | ConvertFrom-Json
+    Check 'global pre-hook failure exits 1' ($run2.Code -eq 1) $run2.Text
+    Check 'global pre-hook failure status' ($status2.result -eq 'failed_pre_hook' -and $status2.attempts -eq 0) ($status2 | ConvertTo-Json -Compress)
+
+    # 6.3 Facts helper: missing entry, public fields only, no secrets.
+    $secretMarkerDir = Join-Path $renewalDir 'secrets'
+    New-Item -ItemType Directory -Path $secretMarkerDir -Force | Out-Null
+    Set-Content (Join-Path $secretMarkerDir 'renewal.example.com.pfx-password.txt') 'TOPSECRET-MARKER' -Encoding Ascii -NoNewline
+    $factsJson = (& $factsPath -StateDir $renewalStateDir -ConfigPath $cfgPath) -join "`n"
+    $factsObj = $factsJson | ConvertFrom-Json
+    Check 'facts entry status missing' ($factsObj.'renewal.example.com'.status -eq 'missing') $factsJson
+    Check 'facts entry renewal_due' ($factsObj.'renewal.example.com'.renewal_due -eq $true)
+    Check 'facts output has no secret material' ($factsJson -notmatch 'TOPSECRET-MARKER|BEGIN [A-Z ]*PRIVATE KEY')
+}
+else {
+    Write-Output 'SKIP: wrapper/facts test (stub-wacs.exe or win-acme-renew.ps1 not available)'
+}
 
 Write-Output ("RESULT failures=" + $failures)
 exit $failures

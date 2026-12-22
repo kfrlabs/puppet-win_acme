@@ -5,6 +5,53 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-22
+
+Goal 6 milestone: automatic renewal wrapper and certificate
+monitoring.
+
+### Added
+
+- Renewal wrapper (`win_acme::renewal`,
+  `files/win-acme-renew.ps1`, ADR 0015): the managed scheduled
+  task now runs the wrapper by default
+  (`scheduled_task_use_wrapper`, `false` restores bare
+  `wacs.exe --renew`). Single-instance lock (exit 75),
+  bounded `wacs.exe --renew` retries with backoff
+  (`renewal_max_attempts`, `renewal_retry_delay_minutes`),
+  timestamped logs with retention
+  (`renewal_log_retention_days`), and an atomic `status.json`
+  (result/exit code/attempts/hook failures/per-certificate
+  flags) under `<install_dir>\.puppet\renewal\`.
+- Pre/post-renewal hooks: class-level `renewal_pre_hook` /
+  `renewal_post_hook` (global pre failure aborts before
+  wacs; post runs on success and failure) and per-certificate
+  `win_acme::certificate` `$post_renewal_script` (new;
+  `$pre_renewal_script` now also honoured by the wrapper).
+  Wrapper per-certificate hooks run only for due (pre) or
+  thumbprint-changed (post) certificates.
+- Scheduled task options: `scheduled_task_random_delay`
+  (ISO 8601 trigger delay, compatibility 4 when set) and
+  `scheduled_task_enabled`.
+- Certificate monitoring facts: structured
+  `win_acme_certificates` (subject, SANs, issuer, serial,
+  thumbprint, validity, days-to-expiry, status at
+  `certificate_warning_days`/`certificate_critical_days`)
+  via the deployed `win-acme-facts.ps1`, and
+  `win_acme_renewal_status` from the wrapper status file.
+  Public data only - never private keys or credentials. All
+  facts honour `WIN_ACME_INSTALL_DIR`.
+- `win_acme::status` Bolt task (read-only report),
+  `docs/renewal-monitoring.md`, ADR 0015 and
+  `examples/renewal-monitoring.pp`.
+
+### Changed
+
+- Default scheduled task command/arguments/description (now
+  the wrapper) and the finite `win_acme::certificates`
+  support directory now orders after the install directory
+  when present.
+
 ## [0.5.0] - 2026-12-22
 
 Goal 5 milestone: generic Windows certificate deployment

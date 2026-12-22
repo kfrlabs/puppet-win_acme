@@ -28,8 +28,14 @@ class win_acme::certificates {
   # its ACL the trust boundary. See docs/adr/0013-dns-providers.md.
   $secrets_json_path = "${secret_dir}\\win-acme-secrets.json"
 
+  # The install directory may be managed by win_acme::install
+  # (or provided outside Puppet); order against it only when it
+  # is in the catalog (same pattern as win_acme::certificate).
+  $install_dir_order = if defined(File[$install_dir]) {[File[$install_dir]] } else {[] }
+
   file { $support_dir:
-    ensure => directory,
+    ensure  => directory,
+    require => $install_dir_order,
   }
 
   file { $state_dir:

@@ -51,8 +51,48 @@ describe 'win_acme' do
         is_expected.to contain_scheduled_task('win-acme renewal').with(
           'ensure'    => 'present',
           'enabled'   => true,
-          'command'   => 'C:\\Program Files\\win-acme\\wacs.exe',
-          'arguments' => '--renew',
+          'command'   => 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+          'arguments' => '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "C:\\Program Files\\win-acme\\.puppet\\win-acme-renew.ps1"',
+        )
+      }
+
+      it { is_expected.to contain_class('win_acme::renewal') }
+
+      it {
+        is_expected.to contain_file('C:\\Program Files\\win-acme\\.puppet\\win-acme-renew.ps1').with(
+          'ensure' => 'file',
+          'source' => 'puppet:///modules/win_acme/win-acme-renew.ps1',
+        )
+      }
+
+      it {
+        is_expected.to contain_file('C:\\Program Files\\win-acme\\.puppet\\win-acme-facts.ps1').with(
+          'ensure' => 'file',
+          'source' => 'puppet:///modules/win_acme/win-acme-facts.ps1',
+        )
+      }
+
+      it {
+        is_expected.to contain_file('C:\\Program Files\\win-acme\\.puppet\\renewal\\renewal-config.json').with(
+          'content' => %r{"max_attempts":3},
+        )
+      }
+
+      it {
+        is_expected.to contain_file('C:\\Program Files\\win-acme\\.puppet\\renewal\\renewal-config.json').with(
+          'content' => %r{"retry_delay_minutes":15},
+        )
+      }
+
+      it {
+        is_expected.to contain_file('C:\\Program Files\\win-acme\\.puppet\\renewal\\renewal-config.json').with(
+          'content' => %r{"warning_days":30},
+        )
+      }
+
+      it {
+        is_expected.to contain_file('C:\\Program Files\\win-acme\\.puppet\\renewal\\renewal-config.json').with(
+          'content' => %r{"critical_days":7},
         )
       }
 
@@ -152,7 +192,13 @@ describe 'win_acme' do
 
     it {
       is_expected.to contain_scheduled_task('win-acme-test renewal').with(
-        'command' => 'D:\\Tools\\win-acme\\wacs.exe',
+        'arguments' => %r{-File "D:\\Tools\\win-acme\\\.puppet\\win-acme-renew\.ps1"},
+      )
+    }
+
+    it {
+      is_expected.to contain_file('D:\\Tools\\win-acme\\.puppet\\renewal\\renewal-config.json').with(
+        'content' => %r{"wacs_exe":"D:\\\\Tools\\\\win-acme\\\\wacs\.exe"},
       )
     }
 
@@ -481,7 +527,8 @@ describe 'win_acme' do
 
     it {
       is_expected.to contain_scheduled_task('Custom renewal').with(
-        'command' => 'C:\\Program Files\\win-acme\\wacs.exe',
+        'command'   => 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+        'arguments' => %r{-File "C:\\Program Files\\win-acme\\\.puppet\\win-acme-renew\.ps1"},
       )
     }
 
@@ -906,5 +953,227 @@ describe 'win_acme' do
     let(:params) { { ec_curve: 'secp256k1' } }
 
     it { is_expected.to compile.and_raise_error(%r{ec_curve}) }
+  end
+
+  context 'with scheduled_task_use_wrapper false' do
+    let(:facts) do
+      {
+        'os' => {
+          'family' => 'Windows',
+          'name' => 'Windows',
+          'release' => { 'major' => '2022', 'full' => '10.0.20348' },
+        },
+      }
+    end
+    let(:params) { { scheduled_task_use_wrapper: false } }
+
+    it { is_expected.to compile.with_all_deps }
+
+    it {
+      # ADR 0010 behaviour restored: bare wacs.exe --renew.
+      is_expected.to contain_scheduled_task('win-acme renewal').with(
+        'command'   => 'C:\\Program Files\\win-acme\\wacs.exe',
+        'arguments' => '--renew',
+      )
+    }
+
+    # The wrapper is still deployed (operator-managed tasks and
+    # facts can use it), but the managed task does not require it.
+    it { is_expected.to contain_class('win_acme::renewal') }
+  end
+
+  context 'with a scheduled_task_random_delay' do
+    let(:facts) do
+      {
+        'os' => {
+          'family' => 'Windows',
+          'name' => 'Windows',
+          'release' => { 'major' => '2022', 'full' => '10.0.20348' },
+        },
+      }
+    end
+    let(:params) { { scheduled_task_random_delay: 'PT30M' } }
+
+    it { is_expected.to compile.with_all_deps }
+
+    it {
+      is_expected.to contain_scheduled_task('win-acme renewal').with(
+        'compatibility' => 4,
+      )
+    }
+
+    it 'adds random_delay to the daily trigger' do
+      trigger = catalogue.resource('scheduled_task', 'win-acme renewal')[:trigger]
+      triggers = trigger.is_a?(Array) ? trigger : [trigger]
+      expect(triggers.first['random_delay']).to eq('PT30M')
+    end
+  end
+
+  context 'with an invalid scheduled_task_random_delay' do
+    let(:facts) do
+      {
+        'os' => {
+          'family' => 'Windows',
+          'name' => 'Windows',
+          'release' => { 'major' => '2022', 'full' => '10.0.20348' },
+        },
+      }
+    end
+    let(:params) { { scheduled_task_random_delay: '30 minutes' } }
+
+    it { is_expected.to compile.and_raise_error(%r{scheduled_task_random_delay.*ISO 8601}) }
+  end
+
+  context 'with scheduled_task_enabled false' do
+    let(:facts) do
+      {
+        'os' => {
+          'family' => 'Windows',
+          'name' => 'Windows',
+          'release' => { 'major' => '2022', 'full' => '10.0.20348' },
+        },
+      }
+    end
+    let(:params) { { scheduled_task_enabled: false } }
+
+    it { is_expected.to compile.with_all_deps }
+
+    it {
+      is_expected.to contain_scheduled_task('win-acme renewal').with(
+        'ensure'  => 'present',
+        'enabled' => false,
+      )
+    }
+  end
+
+  context 'with custom renewal retry and hook settings' do
+    let(:facts) do
+      {
+        'os' => {
+          'family' => 'Windows',
+          'name' => 'Windows',
+          'release' => { 'major' => '2022', 'full' => '10.0.20348' },
+        },
+      }
+    end
+    let(:params) do
+      {
+        renewal_max_attempts: 5,
+        renewal_retry_delay_minutes: 30,
+        renewal_log_retention_days: 30,
+        renewal_pre_hook: 'C:\\win-acme\\hooks\\pre.ps1',
+        renewal_post_hook: 'C:\\win-acme\\hooks\\post.ps1',
+        renewal_post_hook_arguments: '{WacsExitCode} {Attempts}',
+      }
+    end
+
+    it { is_expected.to compile.with_all_deps }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\.puppet\\renewal\\renewal-config.json').with(
+        'content' => %r{"max_attempts":5},
+      )
+    }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\.puppet\\renewal\\renewal-config.json').with(
+        'content' => %r{"retry_delay_minutes":30},
+      )
+    }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\.puppet\\renewal\\renewal-config.json').with(
+        'content' => %r{"pre_hook":"C:\\\\win-acme\\\\hooks\\\\pre\.ps1"},
+      )
+    }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\.puppet\\renewal\\renewal-config.json').with(
+        'content' => %r{"post_hook_arguments":"\{WacsExitCode\} \{Attempts\}"},
+      )
+    }
+  end
+
+  context 'with custom monitoring thresholds' do
+    let(:facts) do
+      {
+        'os' => {
+          'family' => 'Windows',
+          'name' => 'Windows',
+          'release' => { 'major' => '2022', 'full' => '10.0.20348' },
+        },
+      }
+    end
+    let(:params) do
+      {
+        certificate_warning_days:  14,
+        certificate_critical_days: 3,
+      }
+    end
+
+    it { is_expected.to compile.with_all_deps }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\.puppet\\renewal\\renewal-config.json').with(
+        'content' => %r{"warning_days":14},
+      )
+    }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\.puppet\\renewal\\renewal-config.json').with(
+        'content' => %r{"critical_days":3},
+      )
+    }
+  end
+
+  context 'with certificate_critical_days above certificate_warning_days' do
+    let(:facts) do
+      {
+        'os' => {
+          'family' => 'Windows',
+          'name' => 'Windows',
+          'release' => { 'major' => '2022', 'full' => '10.0.20348' },
+        },
+      }
+    end
+    let(:params) do
+      {
+        certificate_warning_days:  7,
+        certificate_critical_days: 30,
+      }
+    end
+
+    it { is_expected.to compile.and_raise_error(%r{certificate_critical_days.*certificate_warning_days}) }
+  end
+
+  context 'with renewal hook arguments but no hook' do
+    let(:facts) do
+      {
+        'os' => {
+          'family' => 'Windows',
+          'name' => 'Windows',
+          'release' => { 'major' => '2022', 'full' => '10.0.20348' },
+        },
+      }
+    end
+    let(:params) { { renewal_post_hook_arguments: '{WacsExitCode}' } }
+
+    it { is_expected.to compile.and_raise_error(%r{renewal_post_hook_arguments is set but \$renewal_post_hook is not}) }
+  end
+
+  context 'with ensure absent and renewal monitoring (no renewal class)' do
+    let(:facts) do
+      {
+        'os' => {
+          'family' => 'Windows',
+          'name' => 'Windows',
+          'release' => { 'major' => '2022', 'full' => '10.0.20348' },
+        },
+      }
+    end
+    let(:params) { { ensure: 'absent' } }
+
+    it { is_expected.not_to contain_class('win_acme::renewal') }
+    it { is_expected.not_to contain_file('C:\\Program Files\\win-acme\\.puppet\\win-acme-renew.ps1') }
   end
 end

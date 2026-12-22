@@ -20,9 +20,10 @@ ADRs are the reasoning.
 | Data types | `types/*.pp` | `Arch`, `Version`, `Source`, `Validation`, `StorePlugin`, `CsrPlugin`, `Hostname`, `Checksum`, `DownloadUrl`, `Email`, `DnsProvider`, `AzureEnvironment`, `TsigAlgorithm`, `OvhEndpoint`, `DeploymentRef`, `DeploymentStore`, `ExchangeService`, `RdsRole` aliases |
 | Hiera data | `hiera.yaml`, `data/` | `win_acme::releases` table (URL + SHA-256 per arch) |
 | Template | `templates/settings.json.epp` | `settings.json` rendering (valid JSON) |
-| Facts | `lib/facter/*.rb` | `win_acme_version`, `win_acme_installed` (read-only) |
-| Bolt tasks | `tasks/*.{ps1,json}` | `win_acme::renew`, `win_acme::list`, `win_acme::deploy` (PowerShell) |
-| Examples | `examples/*.pp` | Ready-to-use declarations (defaults, staging, mirror, certificates, deployments) |
+| Renewal setup (private) | `manifests/renewal.pp`, `files/win-acme-renew.ps1`, `files/win-acme-facts.ps1` | Renewal wrapper (locking, retries/backoff, global + per-certificate pre/post hooks, logs, `status.json`) run by the scheduled task, secret-free wrapper config, and the facts data source (public certificate data only) - ADR 0015 |
+| Facts | `lib/facter/*.rb` | `win_acme_version`, `win_acme_installed`, `win_acme_certificates`, `win_acme_renewal_status` (read-only) |
+| Bolt tasks | `tasks/*.{ps1,json}` | `win_acme::renew`, `win_acme::list`, `win_acme::deploy`, `win_acme::status` (PowerShell) |
+| Examples | `examples/*.pp` | Ready-to-use declarations (defaults, staging, mirror, certificates, deployments, renewal/monitoring) |
 
 Runtime dependencies: `puppetlabs/stdlib`, `puppet/archive`,
 `puppetlabs/scheduled_task` (ADR 0008/0010). No custom
@@ -40,7 +41,7 @@ flowchart TD
     W -- yes --> I[win_acme::install]
     I -->|present| A[archive .cache/win-acme.zip<br/>SHA-256 verify<br/>provider PowerShell extraction]
     A --> M[file .win-acme-installed<br/>version/arch/source/sha256]
-    A --> T[scheduled_task<br/>wacs.exe --renew daily]
+    A --> T[scheduled_task<br/>win-acme-renew.ps1 daily<br/>(wrapper; bare wacs.exe --renew if disabled)]
     I -->|absent| R[scheduled_task absent<br/>then file install_dir absent]
     A --> C[win_acme::config]
     C --> S[file settings.json<br/>EPP template]
@@ -56,7 +57,7 @@ flowchart LR
     subgraph today [0.3.0 - today]
         S1[wacs.exe] --- ST[settings.json]
         T1[Bolt: win_acme::renew / ::list] --> S1
-        T2[Puppet scheduled_task<br/>wacs.exe --renew daily] --> S1
+        T2[Puppet scheduled_task<br/>win-acme-renew.ps1 daily] -->|wacs.exe --renew, retries/hooks/logs| S1
         CT[win_acme::certificate<br/>title = friendlyname] -->|state JSON + guard| H[win-acme-certificate.ps1]
         H -->|unattended wacs.exe --source ...<br/>--notaskscheduler --nocache| S1
         CT -->|absent: wacs.exe --cancel| H
@@ -114,6 +115,22 @@ deployment manifests and their secret files. Kinds differ
 only in their target action over the shared generic
 steps (store copies, PFX/PEM exports, key ACLs via icacls
 on the resolved key file).
+
+Automatic renewal and monitoring (ADR 0015,
+[renewal-monitoring.md](renewal-monitoring.md)): the daily
+scheduled task runs the deployed `win-acme-renew.ps1` wrapper
+(unless `scheduled_task_use_wrapper => false`), which locks
+against concurrent runs, runs global/per-certificate
+pre-renewal hooks (due certificates only), invokes
+`wacs.exe --renew` with bounded retries/backoff, runs
+post-renewal hooks only for certificates whose thumbprint
+changed, and writes logs + a machine-readable `status.json`
+under `.puppet\renewal\`. The `win_acme_certificates` fact
+(via the deployed `win-acme-facts.ps1`) reports public
+per-certificate data and expiry status at the
+warning/critical thresholds; `win_acme_renewal_status`
+exposes the last run. Neither ever reads private keys or
+credential files.
 
 ## Trust and safety notes
 

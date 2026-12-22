@@ -1,0 +1,21 @@
+{
+  "description": "Report managed-certificate status without changing anything: per-certificate subject/SANs/issuer/expiry/thumbprint/status (from win-acme-facts.ps1) plus the last unattended renewal run result (status.json). Never returns private-key material or credentials.",
+  "input_method": "powershell",
+  "parameters": {
+    "installdir": {
+      "description": "win-acme install directory deployed by Puppet.",
+      "type": "String",
+      "default": "C:\\Program Files\\win-acme"
+    },
+    "warningdays": {
+      "description": "Override the warning threshold (days to expiry) for this report; -1 uses the renewal config value.",
+      "type": "Integer",
+      "default": -1
+    },
+    "criticaldays": {
+      "description": "Override the critical threshold (days to expiry) for this report; -1 uses the renewal config value.",
+      "type": "Integer",
+      "default": -1
+    }
+  }
+}

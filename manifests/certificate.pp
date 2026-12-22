@@ -316,16 +316,40 @@
 #   instead). See docs/deployment.md.
 # @param pre_renewal_script
 #   Node-local script run by the certificate helper before
-#   `wacs.exe` is invoked - i.e. before Puppet-driven
-#   creation/renewal only. The daily scheduled renewal cannot
-#   run it (win-acme has no pre-issuance hook); use a
-#   deployment's `pre_hook` for the pre-switch step that does
-#   run on every path. Placeholders `{FriendlyName}`,
-#   `{CommonName}` and `{RenewalId}` are substituted in
-#   $pre_renewal_script_parameters. A non-zero exit aborts
-#   creation. Managed outside Puppet (path only).
+#   `wacs.exe` is invoked on Puppet-driven creation (a non-zero
+#   exit aborts creation), and by the scheduled renewal wrapper
+#   before `wacs.exe --renew` for certificates that are due
+#   (missing, or expiring within their renewal window) - never
+#   for certificates that are not due. win-acme itself has no
+#   pre-issuance hook; the wrapper provides this path (see
+#   docs/renewal-monitoring.md), and a deployment's `pre_hook`
+#   remains the change-triggered pre-switch step. Placeholders
+#   `{FriendlyName}`, `{CommonName}`, `{RenewalId}` and
+#   `{DaysToExpiry}` are substituted in
+#   $pre_renewal_script_parameters. Managed outside Puppet
+#   (path only).
 # @param pre_renewal_script_parameters
 #   Parameters for $pre_renewal_script. Never put secrets in
+#   this string. Also honoured by the scheduled renewal wrapper
+#   (win-acme-renew.ps1) for due certificates.
+# @param post_renewal_script
+#   Node-local script run after this certificate is renewed:
+#   by the certificate helper after Puppet-driven creation, and
+#   by the scheduled renewal wrapper after a scheduled renewal
+#   in which this certificate's thumbprint actually changed
+#   (never for certificates that were not renewed, so services
+#   are not restarted unnecessarily). Placeholders in
+#   $post_renewal_script_parameters: `{FriendlyName}`,
+#   `{CommonName}`, `{RenewalId}`, `{CertThumbprint}`,
+#   `{CertSubject}` and `{CertNotAfter}` (the last three are
+#   empty when no store certificate can be resolved, e.g. a
+#   PFX-only store, on the Puppet path). In the helper the
+#   applied marker is written before the hook runs, so a
+#   failing post hook fails the run visibly without causing a
+#   re-issuance on the next run. Managed outside Puppet (path
+#   only).
+# @param post_renewal_script_parameters
+#   Parameters for $post_renewal_script. Never put secrets in
 #   this string.
 # @param renewal_days
 #   Certificate freshness window in days used by this resource's
@@ -379,6 +403,8 @@ define win_acme::certificate (
   Array[Win_acme::DeploymentRef] $deployments = [],
   Optional[String[1]] $pre_renewal_script = undef,
   Optional[String[1]] $pre_renewal_script_parameters = undef,
+  Optional[String[1]] $post_renewal_script = undef,
+  Optional[String[1]] $post_renewal_script_parameters = undef,
   Optional[Integer[0, 365]] $renewal_days = undef,
   Integer[1] $exec_timeout = 1200,
 ) {
@@ -535,6 +561,9 @@ define win_acme::certificate (
     if $pre_renewal_script_parameters and !$pre_renewal_script {
       fail("win_acme::certificate[${title}]: \$pre_renewal_script_parameters is set but \$pre_renewal_script is not; the parameters would never be used.")
     }
+    if $post_renewal_script_parameters and !$post_renewal_script {
+      fail("win_acme::certificate[${title}]: \$post_renewal_script_parameters is set but \$post_renewal_script is not; the parameters would never be used.")
+    }
 
     if 'pfxfile' in $stores and !$pfx_path {
       fail("win_acme::certificate[${title}]: \$pfx_path is required when 'pfxfile' is in \$stores.")
@@ -689,6 +718,8 @@ define win_acme::certificate (
       'deployment_engine_path' => if $deployments.empty { undef } else { $win_acme::deployments::wrapper_path },
       'pre_renewal_script'    => $pre_renewal_script,
       'pre_renewal_script_parameters' => $pre_renewal_script_parameters,
+      'post_renewal_script'   => $post_renewal_script,
+      'post_renewal_script_parameters' => $post_renewal_script_parameters,
     }
 
     file { $state_file:

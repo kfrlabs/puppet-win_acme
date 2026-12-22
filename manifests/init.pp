@@ -161,7 +161,74 @@
 # @param scheduled_task_time
 #   Daily start time (24-hour `HH:MM`) of the renewal scheduled task.
 #   Upstream win-acme staggers its own task with a random delay; this
-#   module schedules at a fixed time for auditability with Puppet.
+#   module schedules at a fixed time for auditability with Puppet
+#   unless $scheduled_task_random_delay is set.
+# @param scheduled_task_random_delay
+#   Optional ISO 8601 duration (for example `PT30M`, `PT2H` or `P1D`)
+#   added as a random delay to the daily trigger, so a fleet does
+#   not renew at the same minute. Requires the task scheduler v2
+#   API; the module sets compatibility 4 on the task when this is
+#   set. `undef` (the default) keeps the fixed start time.
+# @param scheduled_task_enabled
+#   Whether the renewal scheduled task is enabled. `false` leaves
+#   the task in place but stops unattended renewals (certificates
+#   then only renew when a Puppet run re-creates them or an
+#   operator runs `wacs.exe --renew`); monitoring facts keep
+#   reporting expiry. Default `true`.
+# @param scheduled_task_use_wrapper
+#   Whether the scheduled task runs the renewal wrapper script
+#   (`<install_dir>\.puppet\win-acme-renew.ps1`, deployed by the
+#   private `win_acme::renewal` class) instead of `wacs.exe
+#   --renew` directly. The wrapper (see docs/renewal-monitoring.md)
+#   adds single-instance locking, bounded retries with backoff,
+#   timestamped log files, global and per-certificate pre/post
+#   renewal hooks, and the `status.json` consumed by the
+#   `win_acme_renewal_status` fact and the `win_acme::status` Bolt
+#   task. Default `true`; `false` restores the bare
+#   `wacs.exe --renew` task (no wrapper logging/hooks/retries).
+# @param renewal_pre_hook
+#   Node-local script run by the renewal wrapper before
+#   `wacs.exe --renew` (scheduled runs only). A non-zero exit
+#   aborts the run before any certificate is touched. Placeholders
+#   in $renewal_pre_hook_arguments: `{Date}`. Managed outside
+#   Puppet (path only); the hook reads its own secrets on the node.
+# @param renewal_pre_hook_arguments
+#   Argument template for $renewal_pre_hook. Never put secrets in
+#   this string.
+# @param renewal_post_hook
+#   Node-local script run by the renewal wrapper after the
+#   `wacs.exe --renew` attempts - on success and on failure alike
+#   (notification/cleanup hooks). Placeholders in
+#   $renewal_post_hook_arguments: `{Date}`, `{WacsExitCode}`,
+#   `{Attempts}`, `{DurationSeconds}`.
+# @param renewal_post_hook_arguments
+#   Argument template for $renewal_post_hook. Never put secrets in
+#   this string.
+# @param renewal_max_attempts
+#   Total number of `wacs.exe --renew` attempts per scheduled run
+#   (1 = no retries). Renewal is idempotent - already-renewed
+#   certificates are skipped by win-acme on a retry - and the
+#   delay below keeps failed attempts clear of ACME
+#   failed-validation rate limits. Default 3.
+# @param renewal_retry_delay_minutes
+#   Backoff in minutes between renewal attempts after a failure.
+#   Default 15. Together with $renewal_max_attempts this bounds
+#   the extra wall-clock time of a failing run; keep the total
+#   inside your maintenance expectations.
+# @param renewal_log_retention_days
+#   Days the wrapper keeps renewal log files under
+#   `<install_dir>\.puppet\renewal\logs\`; older logs are pruned
+#   at the start of each run. Default 90.
+# @param certificate_warning_days
+#   Expiry threshold (days remaining) at which the
+#   `win_acme_certificates` fact and the wrapper status report a
+#   certificate as `warning`. Default 30 - comfortably inside the
+#   default 55-day renewal window, so a healthy renewal cycle
+#   clears the warning before it fires. Must be >=
+#   $certificate_critical_days.
+# @param certificate_critical_days
+#   Expiry threshold (days remaining) for the `critical` status
+#   (below `warning`, above `expired`). Default 7.
 # @param manage_install
 #   Whether to manage the win-acme installation (download and
 #   extraction of the release asset). Set to `false` when the client
@@ -228,6 +295,18 @@ class win_acme (
   Boolean $manage_scheduled_task = true,
   Optional[String[1]] $scheduled_task_name = undef,
   Pattern['\A([01]\d|2[0-3]):[0-5]\d\z'] $scheduled_task_time = '09:00',
+  Optional[String[1]] $scheduled_task_random_delay = undef,
+  Boolean $scheduled_task_enabled = true,
+  Boolean $scheduled_task_use_wrapper = true,
+  Optional[String[1]] $renewal_pre_hook = undef,
+  Optional[String[1]] $renewal_pre_hook_arguments = undef,
+  Optional[String[1]] $renewal_post_hook = undef,
+  Optional[String[1]] $renewal_post_hook_arguments = undef,
+  Integer[1, 10] $renewal_max_attempts = 3,
+  Integer[0, 1440] $renewal_retry_delay_minutes = 15,
+  Integer[1, 3650] $renewal_log_retention_days = 90,
+  Integer[0, 365] $certificate_warning_days = 30,
+  Integer[0, 365] $certificate_critical_days = 7,
   Boolean $manage_install = true,
   Boolean $manage_config = true,
   Boolean $dns_prevalidate = true,
@@ -265,10 +344,38 @@ class win_acme (
     fail("win_acme: \$acme_server_test must be an https:// ACMEv2 URL (got '${acme_server_test}')")
   }
 
+  if $scheduled_task_random_delay and $scheduled_task_random_delay !~ /\A(?:P\d+D|P(?:\d+D)?T(?:\d+[HMS])+(?:\d+[HMS])*)\z/ {
+    fail("win_acme: \$scheduled_task_random_delay must be an ISO 8601 duration like 'PT30M', 'PT2H' or 'P1D' (got '${scheduled_task_random_delay}')")
+  }
+
+  if $certificate_critical_days > $certificate_warning_days {
+    fail("win_acme: \$certificate_critical_days (${certificate_critical_days}) must be <= \$certificate_warning_days (${certificate_warning_days}); a certificate cannot be critical before it is warning.")
+  }
+
+  if $renewal_pre_hook_arguments and !$renewal_pre_hook {
+    fail('win_acme: $renewal_pre_hook_arguments is set but $renewal_pre_hook is not; the arguments would never be used.')
+  }
+
+  if $renewal_post_hook_arguments and !$renewal_post_hook {
+    fail('win_acme: $renewal_post_hook_arguments is set but $renewal_post_hook is not; the arguments would never be used.')
+  }
+
   $install_included = $manage_install or $manage_scheduled_task or $ensure == 'absent'
 
   if $install_included {
     contain win_acme::install # lint:ignore:relative_classname_inclusion
+  }
+
+  if $ensure == 'present' {
+    # Renewal wrapper + monitoring data source (see
+    # docs/renewal-monitoring.md). Contained unconditionally on
+    # present nodes - even with manage_scheduled_task => false -
+    # so the wrapper/facts scripts and their config are on the
+    # node for operator-managed tasks and Facter alike. Ordering
+    # is via direct resource edges (the .puppet support directory
+    # requires the install directory; the scheduled task requires
+    # the wrapper file), not class edges, to avoid cycles.
+    contain win_acme::renewal # lint:ignore:relative_classname_inclusion
   }
 
   if $manage_config and $ensure == 'present' {

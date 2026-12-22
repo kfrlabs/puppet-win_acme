@@ -17,6 +17,7 @@
 * `win_acme::deployments`: Deploys the certificate deployment engine (private)
 * `win_acme::install`: Installs win-acme from the upstream release archive
 * `win_acme::plugins`: Deploys the DNS plugin support directories and shipped scripts (private)
+* `win_acme::renewal`: Deploys the renewal wrapper and monitoring data source (private)
 
 ### Defined types
 
@@ -66,6 +67,7 @@
 * [`deploy`](#deploy): Run the win-acme certificate deployment engine (win-acme-deploy.ps1) once: Test (change detection only), Apply (deploy one manifest when chan
 * [`list`](#list): List all win-acme renewals configured on the node (wacs.exe --list).
 * [`renew`](#renew): Run win-acme (wacs.exe) to renew certificates that are due (wacs.exe --renew). Optionally force renewal and/or target a single renewal by fri
+* [`status`](#status): Report managed-certificate status without changing anything: per-certificate subject/SANs/issuer/expiry/thumbprint/status (from win-acme-fact
 
 ## Classes
 
@@ -140,6 +142,18 @@ The following parameters are available in the `win_acme` class:
 * [`manage_scheduled_task`](#-win_acme--manage_scheduled_task)
 * [`scheduled_task_name`](#-win_acme--scheduled_task_name)
 * [`scheduled_task_time`](#-win_acme--scheduled_task_time)
+* [`scheduled_task_random_delay`](#-win_acme--scheduled_task_random_delay)
+* [`scheduled_task_enabled`](#-win_acme--scheduled_task_enabled)
+* [`scheduled_task_use_wrapper`](#-win_acme--scheduled_task_use_wrapper)
+* [`renewal_pre_hook`](#-win_acme--renewal_pre_hook)
+* [`renewal_pre_hook_arguments`](#-win_acme--renewal_pre_hook_arguments)
+* [`renewal_post_hook`](#-win_acme--renewal_post_hook)
+* [`renewal_post_hook_arguments`](#-win_acme--renewal_post_hook_arguments)
+* [`renewal_max_attempts`](#-win_acme--renewal_max_attempts)
+* [`renewal_retry_delay_minutes`](#-win_acme--renewal_retry_delay_minutes)
+* [`renewal_log_retention_days`](#-win_acme--renewal_log_retention_days)
+* [`certificate_warning_days`](#-win_acme--certificate_warning_days)
+* [`certificate_critical_days`](#-win_acme--certificate_critical_days)
 * [`manage_install`](#-win_acme--manage_install)
 * [`manage_config`](#-win_acme--manage_config)
 * [`dns_prevalidate`](#-win_acme--dns_prevalidate)
@@ -374,9 +388,148 @@ Data type: `Pattern['\A([01]\d|2[0-3]):[0-5]\d\z']`
 
 Daily start time (24-hour `HH:MM`) of the renewal scheduled task.
 Upstream win-acme staggers its own task with a random delay; this
-module schedules at a fixed time for auditability with Puppet.
+module schedules at a fixed time for auditability with Puppet
+unless $scheduled_task_random_delay is set.
 
 Default value: `'09:00'`
+
+##### <a name="-win_acme--scheduled_task_random_delay"></a>`scheduled_task_random_delay`
+
+Data type: `Optional[String[1]]`
+
+Optional ISO 8601 duration (for example `PT30M`, `PT2H` or `P1D`)
+added as a random delay to the daily trigger, so a fleet does
+not renew at the same minute. Requires the task scheduler v2
+API; the module sets compatibility 4 on the task when this is
+set. `undef` (the default) keeps the fixed start time.
+
+Default value: `undef`
+
+##### <a name="-win_acme--scheduled_task_enabled"></a>`scheduled_task_enabled`
+
+Data type: `Boolean`
+
+Whether the renewal scheduled task is enabled. `false` leaves
+the task in place but stops unattended renewals (certificates
+then only renew when a Puppet run re-creates them or an
+operator runs `wacs.exe --renew`); monitoring facts keep
+reporting expiry. Default `true`.
+
+Default value: `true`
+
+##### <a name="-win_acme--scheduled_task_use_wrapper"></a>`scheduled_task_use_wrapper`
+
+Data type: `Boolean`
+
+Whether the scheduled task runs the renewal wrapper script
+(`<install_dir>\.puppet\win-acme-renew.ps1`, deployed by the
+private `win_acme::renewal` class) instead of `wacs.exe
+--renew` directly. The wrapper (see docs/renewal-monitoring.md)
+adds single-instance locking, bounded retries with backoff,
+timestamped log files, global and per-certificate pre/post
+renewal hooks, and the `status.json` consumed by the
+`win_acme_renewal_status` fact and the `win_acme::status` Bolt
+task. Default `true`; `false` restores the bare
+`wacs.exe --renew` task (no wrapper logging/hooks/retries).
+
+Default value: `true`
+
+##### <a name="-win_acme--renewal_pre_hook"></a>`renewal_pre_hook`
+
+Data type: `Optional[String[1]]`
+
+Node-local script run by the renewal wrapper before
+`wacs.exe --renew` (scheduled runs only). A non-zero exit
+aborts the run before any certificate is touched. Placeholders
+in $renewal_pre_hook_arguments: `{Date}`. Managed outside
+Puppet (path only); the hook reads its own secrets on the node.
+
+Default value: `undef`
+
+##### <a name="-win_acme--renewal_pre_hook_arguments"></a>`renewal_pre_hook_arguments`
+
+Data type: `Optional[String[1]]`
+
+Argument template for $renewal_pre_hook. Never put secrets in
+this string.
+
+Default value: `undef`
+
+##### <a name="-win_acme--renewal_post_hook"></a>`renewal_post_hook`
+
+Data type: `Optional[String[1]]`
+
+Node-local script run by the renewal wrapper after the
+`wacs.exe --renew` attempts - on success and on failure alike
+(notification/cleanup hooks). Placeholders in
+$renewal_post_hook_arguments: `{Date}`, `{WacsExitCode}`,
+`{Attempts}`, `{DurationSeconds}`.
+
+Default value: `undef`
+
+##### <a name="-win_acme--renewal_post_hook_arguments"></a>`renewal_post_hook_arguments`
+
+Data type: `Optional[String[1]]`
+
+Argument template for $renewal_post_hook. Never put secrets in
+this string.
+
+Default value: `undef`
+
+##### <a name="-win_acme--renewal_max_attempts"></a>`renewal_max_attempts`
+
+Data type: `Integer[1, 10]`
+
+Total number of `wacs.exe --renew` attempts per scheduled run
+(1 = no retries). Renewal is idempotent - already-renewed
+certificates are skipped by win-acme on a retry - and the
+delay below keeps failed attempts clear of ACME
+failed-validation rate limits. Default 3.
+
+Default value: `3`
+
+##### <a name="-win_acme--renewal_retry_delay_minutes"></a>`renewal_retry_delay_minutes`
+
+Data type: `Integer[0, 1440]`
+
+Backoff in minutes between renewal attempts after a failure.
+Default 15. Together with $renewal_max_attempts this bounds
+the extra wall-clock time of a failing run; keep the total
+inside your maintenance expectations.
+
+Default value: `15`
+
+##### <a name="-win_acme--renewal_log_retention_days"></a>`renewal_log_retention_days`
+
+Data type: `Integer[1, 3650]`
+
+Days the wrapper keeps renewal log files under
+`<install_dir>\.puppet\renewal\logs\`; older logs are pruned
+at the start of each run. Default 90.
+
+Default value: `90`
+
+##### <a name="-win_acme--certificate_warning_days"></a>`certificate_warning_days`
+
+Data type: `Integer[0, 365]`
+
+Expiry threshold (days remaining) at which the
+`win_acme_certificates` fact and the wrapper status report a
+certificate as `warning`. Default 30 - comfortably inside the
+default 55-day renewal window, so a healthy renewal cycle
+clears the warning before it fires. Must be >=
+$certificate_critical_days.
+
+Default value: `30`
+
+##### <a name="-win_acme--certificate_critical_days"></a>`certificate_critical_days`
+
+Data type: `Integer[0, 365]`
+
+Expiry threshold (days remaining) for the `critical` status
+(below `warning`, above `expired`). Default 7.
+
+Default value: `7`
 
 ##### <a name="-win_acme--manage_install"></a>`manage_install`
 
@@ -637,6 +790,8 @@ The following parameters are available in the `win_acme::certificate` defined ty
 * [`deployments`](#-win_acme--certificate--deployments)
 * [`pre_renewal_script`](#-win_acme--certificate--pre_renewal_script)
 * [`pre_renewal_script_parameters`](#-win_acme--certificate--pre_renewal_script_parameters)
+* [`post_renewal_script`](#-win_acme--certificate--post_renewal_script)
+* [`post_renewal_script_parameters`](#-win_acme--certificate--post_renewal_script_parameters)
 * [`renewal_days`](#-win_acme--certificate--renewal_days)
 * [`exec_timeout`](#-win_acme--certificate--exec_timeout)
 
@@ -1036,14 +1191,18 @@ Default value: `[]`
 Data type: `Optional[String[1]]`
 
 Node-local script run by the certificate helper before
-`wacs.exe` is invoked - i.e. before Puppet-driven
-creation/renewal only. The daily scheduled renewal cannot
-run it (win-acme has no pre-issuance hook); use a
-deployment's `pre_hook` for the pre-switch step that does
-run on every path. Placeholders `{FriendlyName}`,
-`{CommonName}` and `{RenewalId}` are substituted in
-$pre_renewal_script_parameters. A non-zero exit aborts
-creation. Managed outside Puppet (path only).
+`wacs.exe` is invoked on Puppet-driven creation (a non-zero
+exit aborts creation), and by the scheduled renewal wrapper
+before `wacs.exe --renew` for certificates that are due
+(missing, or expiring within their renewal window) - never
+for certificates that are not due. win-acme itself has no
+pre-issuance hook; the wrapper provides this path (see
+docs/renewal-monitoring.md), and a deployment's `pre_hook`
+remains the change-triggered pre-switch step. Placeholders
+`{FriendlyName}`, `{CommonName}`, `{RenewalId}` and
+`{DaysToExpiry}` are substituted in
+$pre_renewal_script_parameters. Managed outside Puppet
+(path only).
 
 Default value: `undef`
 
@@ -1052,6 +1211,38 @@ Default value: `undef`
 Data type: `Optional[String[1]]`
 
 Parameters for $pre_renewal_script. Never put secrets in
+this string. Also honoured by the scheduled renewal wrapper
+(win-acme-renew.ps1) for due certificates.
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--post_renewal_script"></a>`post_renewal_script`
+
+Data type: `Optional[String[1]]`
+
+Node-local script run after this certificate is renewed:
+by the certificate helper after Puppet-driven creation, and
+by the scheduled renewal wrapper after a scheduled renewal
+in which this certificate's thumbprint actually changed
+(never for certificates that were not renewed, so services
+are not restarted unnecessarily). Placeholders in
+$post_renewal_script_parameters: `{FriendlyName}`,
+`{CommonName}`, `{RenewalId}`, `{CertThumbprint}`,
+`{CertSubject}` and `{CertNotAfter}` (the last three are
+empty when no store certificate can be resolved, e.g. a
+PFX-only store, on the Puppet path). In the helper the
+applied marker is written before the hook runs, so a
+failing post hook fails the run visibly without causing a
+re-issuance on the next run. Managed outside Puppet (path
+only).
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--post_renewal_script_parameters"></a>`post_renewal_script_parameters`
+
+Data type: `Optional[String[1]]`
+
+Parameters for $post_renewal_script. Never put secrets in
 this string.
 
 Default value: `undef`
@@ -3276,3 +3467,29 @@ Only renew the renewal(s) matching this friendly name pattern (--friendlyname). 
 Data type: `Boolean`
 
 Always renew, disregarding certificate validity and the preferred schedule (--force).
+
+### <a name="status"></a>`status`
+
+Report managed-certificate status without changing anything: per-certificate subject/SANs/issuer/expiry/thumbprint/status (from win-acme-facts.ps1) plus the last unattended renewal run result (status.json). Never returns private-key material or credentials.
+
+**Supports noop?** false
+
+#### Parameters
+
+##### `installdir`
+
+Data type: `String`
+
+win-acme install directory deployed by Puppet.
+
+##### `warningdays`
+
+Data type: `Integer`
+
+Override the warning threshold (days to expiry) for this report; -1 uses the renewal config value.
+
+##### `criticaldays`
+
+Data type: `Integer`
+
+Override the critical threshold (days to expiry) for this report; -1 uses the renewal config value.
