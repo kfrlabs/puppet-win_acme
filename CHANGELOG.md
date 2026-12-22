@@ -5,6 +5,51 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-22
+
+Goal 3 milestone: certificate lifecycle management.
+
+### Added
+
+- `win_acme::certificate` defined type (title = win-acme friendly
+  name): manages creation, configuration and renewal of ACME
+  certificates for `manual`, `iis` and `csr` sources with multiple
+  hosts/SANs (incl. wildcards), HTTP-01/DNS-01/TLS-ALPN-01
+  validation, per-certificate production/staging ACME servers,
+  certificate-store (`LocalMachine\My`, `WebHosting`, ...) plus
+  `.pfx`/`.pem`/central exports, private-key properties (CSR
+  plugin, OCSP must-staple, key reuse, key ACLs, keep-existing),
+  and configurable renewal freshness. `ensure => 'absent'`
+  cancels the renewal via `wacs.exe --cancel` without touching
+  issued certificates or bindings.
+- Idempotence: a secret-free desired-state JSON per certificate
+  under `<install_dir>\.puppet\certificates\` and a shipped
+  PowerShell helper (`files/win-acme-certificate.ps1`) that builds
+  the unattended `wacs.exe` command line, guards creation on
+  applied-configuration hash + renewal existence + store/export
+  freshness, and redacts export passwords from all output.
+  Password parameters are `Sensitive[String]`; plain strings are
+  refused and credential-shaped `validation_options` keys fail
+  compilation (ADR 0012).
+- Global private-key settings on the `win_acme` class:
+  `rsa_key_bits`, `ec_curve`, `private_key_exportable`
+  (rendered into `settings.json`).
+- New data types `Win_acme::StorePlugin`, `Win_acme::CsrPlugin`,
+  `Win_acme::Hostname`; `Win_acme::Validation` extended with
+  DNS/HTTP provider plugins; `validation_mode` gained
+  `tls-alpn-01`.
+- Examples (`examples/certificate-*.pp`), ADR 0012, README and
+  architecture updates; acceptance coverage for the absent flow
+  plus opt-in real staging issuance.
+
+### Changed
+
+- `win_acme::certificate` no longer fails fast: the frozen ADR
+  0006 API is implemented (additive parameters only). Certificates
+  are renewed by the existing daily `wacs.exe --renew` scheduled
+  task; creates pass `--notaskscheduler` so win-acme never creates
+  a competing task.
+
 ## [0.2.0] - 2026-12-22
 
 Goal 2 milestone: reliable win-acme installation and configuration.
@@ -85,5 +130,6 @@ fails fast (see `docs/adr/0006-certificate-resource-design.md`).
 - Documentation: README, generated REFERENCE, architecture
   overview and Architecture Decision Records (ADR 0001-0009).
 
+[0.3.0]: https://github.com/kfrlabs/puppet-win_acme/releases/tag/v0.3.0
 [0.2.0]: https://github.com/kfrlabs/puppet-win_acme/releases/tag/v0.2.0
 [0.1.0]: https://github.com/kfrlabs/puppet-win_acme/releases/tag/v0.1.0

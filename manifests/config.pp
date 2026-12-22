@@ -29,6 +29,9 @@ class win_acme::config {
       'proxy_url_json'              => to_json(pick($win_acme::proxy_url, '[System]')),
       'version_check'               => $win_acme::version_check,
       'renewal_days'                => $win_acme::renewal_days,
+      'rsa_key_bits'                => $win_acme::rsa_key_bits,
+      'ec_curve_json'               => to_json($win_acme::ec_curve),
+      'private_key_exportable'      => $win_acme::private_key_exportable,
       'notification_receivers_json' => to_json($notification_receivers),
     }),
   }

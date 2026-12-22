@@ -33,6 +33,19 @@
   "ScheduledTask": {
     "RenewalDays": <%= $renewal_days %>
   },
+  "Csr": {
+    "Rsa": {
+      "KeyBits": <%= $rsa_key_bits %>
+    },
+    "Ec": {
+      "CurveName": <%= $ec_curve_json %>
+    }
+  },
+  "Store": {
+    "CertificateStore": {
+      "PrivateKeyExportable": <%= $private_key_exportable %>
+    }
+  },
   "Notification": {
     "Email": {
       "ReceiverAddresses": <%= $notification_receivers_json %>

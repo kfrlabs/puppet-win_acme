@@ -716,4 +716,103 @@ describe 'win_acme' do
 
     it { is_expected.to compile.and_raise_error(%r{scheduled_task_time}) }
   end
+
+  context 'with default private key settings' do
+    let(:facts) do
+      {
+        'os' => {
+          'family' => 'Windows',
+          'name' => 'Windows',
+          'release' => { 'major' => '2022', 'full' => '10.0.20348' },
+        },
+      }
+    end
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\settings.json').with(
+        'content' => %r{"KeyBits": 3072},
+      )
+    }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\settings.json').with(
+        'content' => %r{"CurveName": "secp384r1"},
+      )
+    }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\settings.json').with(
+        'content' => %r{"PrivateKeyExportable": false},
+      )
+    }
+  end
+
+  context 'with custom private key settings' do
+    let(:facts) do
+      {
+        'os' => {
+          'family' => 'Windows',
+          'name' => 'Windows',
+          'release' => { 'major' => '2022', 'full' => '10.0.20348' },
+        },
+      }
+    end
+    let(:params) do
+      {
+        rsa_key_bits: 2048,
+        ec_curve: 'secp256r1',
+        private_key_exportable: true,
+      }
+    end
+
+    it { is_expected.to compile.with_all_deps }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\settings.json').with(
+        'content' => %r{"KeyBits": 2048},
+      )
+    }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\settings.json').with(
+        'content' => %r{"CurveName": "secp256r1"},
+      )
+    }
+
+    it {
+      is_expected.to contain_file('C:\\Program Files\\win-acme\\settings.json').with(
+        'content' => %r{"PrivateKeyExportable": true},
+      )
+    }
+  end
+
+  context 'with an invalid rsa_key_bits' do
+    let(:facts) do
+      {
+        'os' => {
+          'family' => 'Windows',
+          'name' => 'Windows',
+          'release' => { 'major' => '2022', 'full' => '10.0.20348' },
+        },
+      }
+    end
+    let(:params) { { rsa_key_bits: 1024 } }
+
+    it { is_expected.to compile.and_raise_error(%r{rsa_key_bits}) }
+  end
+
+  context 'with an invalid ec_curve' do
+    let(:facts) do
+      {
+        'os' => {
+          'family' => 'Windows',
+          'name' => 'Windows',
+          'release' => { 'major' => '2022', 'full' => '10.0.20348' },
+        },
+      }
+    end
+    let(:params) { { ec_curve: 'secp256k1' } }
+
+    it { is_expected.to compile.and_raise_error(%r{ec_curve}) }
+  end
 end

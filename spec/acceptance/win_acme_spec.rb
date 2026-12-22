@@ -110,4 +110,74 @@ describe 'win_acme' do
       its(:exit_status) { is_expected.to eq(1) }
     end
   end
+
+  # Certificate removal needs no ACME reachability and is always
+  # safe to exercise live: cancelling a non-existent renewal is a
+  # no-op, and the Puppet state artifacts must come and go
+  # idempotently around it.
+  context 'with a certificate ensured absent' do
+    it_behaves_like 'an idempotent resource' do
+      let(:manifest) do
+        <<-PUPPET
+        include win_acme
+        win_acme::certificate { 'example.com':
+          ensure => 'absent',
+          source => 'manual',
+        }
+        PUPPET
+      end
+    end
+
+    describe file('C:\\Program Files\\win-acme\\.puppet\\win-acme-certificate.ps1') do
+      it { is_expected.to be_file }
+    end
+
+    describe file('C:\\Program Files\\win-acme\\.puppet\\certificates\\example.com.json') do
+      it { is_expected.not_to exist }
+    end
+  end
+
+  # Real issuance needs a host name that resolves to the node with
+  # port 80 reachable from the ACME server, which ephemeral CI
+  # runners do not provide. Opt in explicitly with
+  # WIN_ACME_ACCEPTANCE_CERT=1 and WIN_ACME_ACCEPTANCE_HOST=<fqdn>
+  # against the Let's Encrypt staging environment (rate-limit
+  # safe); the certificate is then requested through the same code
+  # path as production and must converge idempotently.
+  context 'with a real staging certificate (opt-in)' do
+    before(:context) do
+      skip 'Set WIN_ACME_ACCEPTANCE_CERT=1 and WIN_ACME_ACCEPTANCE_HOST=<public-fqdn-of-this-node> to run the real-issuance acceptance test' unless ENV.fetch('WIN_ACME_ACCEPTANCE_CERT', nil) == '1' && ENV.fetch('WIN_ACME_ACCEPTANCE_HOST', nil)
+    end
+
+    it_behaves_like 'an idempotent resource' do
+      let(:manifest) do
+        <<-PUPPET
+        class { 'win_acme':
+          acme_server   => 'letsencrypt-staging',
+          account_email => 'acme-admin@example.com',
+        }
+        win_acme::certificate { 'staging.example.com':
+          source      => 'manual',
+          hosts       => ['#{ENV.fetch('WIN_ACME_ACCEPTANCE_HOST', nil)}'],
+          acme_server => 'letsencrypt-staging',
+          accept_tos  => true,
+        }
+        PUPPET
+      end
+    end
+
+    describe file('C:\\Program Files\\win-acme\\.puppet\\certificates\\staging.example.com.json') do
+      it { is_expected.to be_file }
+      its(:content) { is_expected.to match(%r{"friendly_name"\s*:\s*"staging\.example\.com"}) }
+      its(:content) { is_expected.to include('https://acme-staging-v02.api.letsencrypt.org/') }
+    end
+
+    describe file('C:\\Program Files\\win-acme\\.puppet\\certificates\\staging.example.com.applied') do
+      it { is_expected.to be_file }
+    end
+
+    describe command("powershell.exe -NoProfile -NonInteractive -Command \"if (Get-ChildItem Cert:\\LocalMachine\\WebHosting,Cert:\\LocalMachine\\My -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -like 'staging.example.com*' -or $_.Subject -like '*CN=#{ENV.fetch('WIN_ACME_ACCEPTANCE_HOST', nil)}*' }) { exit 0 } else { exit 1 }\"") do
+      its(:exit_status) { is_expected.to eq(0) }
+    end
+  end
 end

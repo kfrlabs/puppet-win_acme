@@ -12,21 +12,25 @@
 
 #### Private Classes
 
+* `win_acme::certificates`: Deploys the win-acme certificate helper (private)
 * `win_acme::config`: Manages the win-acme settings.json configuration file
 * `win_acme::install`: Installs win-acme from the upstream release archive
 
 ### Defined types
 
-* [`win_acme::certificate`](#win_acme--certificate): Requests an ACME certificate via win-acme (not yet implemented)
+* [`win_acme::certificate`](#win_acme--certificate): Requests and manages an ACME certificate via win-acme
 
 ### Data types
 
 * [`Win_acme::Arch`](#Win_acme--Arch): CPU architecture of the win-acme release asset to install. Matches the architecture suffixes used by upstream win-acme release assets: win-ac
 * [`Win_acme::Checksum`](#Win_acme--Checksum): SHA-256 checksum (hexadecimal) of a win-acme release asset. The archive resource verifies the downloaded ZIP against this digest before extra
+* [`Win_acme::CsrPlugin`](#Win_acme--CsrPlugin): CSR plugin used by a win-acme renewal to generate the key pair and certificate signing request. Mirrors the wacs --csr CLI argument. Key size
 * [`Win_acme::DownloadUrl`](#Win_acme--DownloadUrl): Download URL for a win-acme release asset. Only TLS-protected transports are accepted: `https://` for artifact mirrors (and the official GitH
 * [`Win_acme::Email`](#Win_acme--Email): Email address accepted for win-acme contact/notification settings. Deliberately a pragmatic shape check (local@domain.tld), not a full RFC 53
+* [`Win_acme::Hostname`](#Win_acme--Hostname): DNS host name accepted in certificate host lists, including a leading wildcard label (`*.example.com`) for wildcard certificates. Deliberatel
 * [`Win_acme::Source`](#Win_acme--Source): Source plugin used by a win-acme renewal to enumerate the hosts that a certificate is requested for. Mirrors the wacs --source CLI argument.
-* [`Win_acme::Validation`](#Win_acme--Validation): Validation plugin used by a win-acme renewal to prove control over the requested host names. Mirrors the wacs --validation CLI argument. Used
+* [`Win_acme::StorePlugin`](#Win_acme--StorePlugin): Store plugin used by a win-acme renewal to save the issued certificate. Mirrors the wacs --store CLI argument; several plugins may be combine
+* [`Win_acme::Validation`](#Win_acme--Validation): Validation plugin used by a win-acme renewal to prove control over the requested host names. Mirrors the wacs --validation CLI argument. The
 * [`Win_acme::Version`](#Win_acme--Version): Full win-acme build version, including the upstream build number (for example 2.4.1.2444). This is the <version> component of both the GitHub
 
 ### Tasks
@@ -101,6 +105,9 @@ The following parameters are available in the `win_acme` class:
 * [`proxy_url`](#-win_acme--proxy_url)
 * [`version_check`](#-win_acme--version_check)
 * [`renewal_days`](#-win_acme--renewal_days)
+* [`rsa_key_bits`](#-win_acme--rsa_key_bits)
+* [`ec_curve`](#-win_acme--ec_curve)
+* [`private_key_exportable`](#-win_acme--private_key_exportable)
 * [`manage_scheduled_task`](#-win_acme--manage_scheduled_task)
 * [`scheduled_task_name`](#-win_acme--scheduled_task_name)
 * [`scheduled_task_time`](#-win_acme--scheduled_task_time)
@@ -262,8 +269,47 @@ Number of days before expiry at which win-acme considers a
 certificate due for renewal (`ScheduledTask.RenewalDays`).
 Upstream default is 55; changing it only affects when
 `wacs.exe --renew` picks a renewal up, not the daily task trigger.
+Certificates declared with `win_acme::certificate` use the same
+value as their freshness window unless overridden per resource.
 
 Default value: `55`
+
+##### <a name="-win_acme--rsa_key_bits"></a>`rsa_key_bits`
+
+Data type: `Integer[2048, 16384]`
+
+RSA private key size in bits for certificates generated with
+the `rsa` CSR plugin (`Csr.Rsa.KeyBits` in `settings.json`).
+Upstream default (and win-acme's minimum) is 3072/2048
+respectively; this parameter defaults to the upstream 3072.
+Changing it affects newly issued certificates (including the
+next renewal of existing ones), not stored keys.
+
+Default value: `3072`
+
+##### <a name="-win_acme--ec_curve"></a>`ec_curve`
+
+Data type: `Enum['secp256r1', 'secp384r1', 'secp521r1']`
+
+Named EC curve for certificates generated with the `ec` CSR
+plugin (`Csr.Ec.CurveName` in `settings.json`). Upstream
+default is `secp384r1`; the ACME server must support the
+chosen curve.
+
+Default value: `'secp384r1'`
+
+##### <a name="-win_acme--private_key_exportable"></a>`private_key_exportable`
+
+Data type: `Boolean`
+
+Whether private keys saved to the Windows certificate store
+are marked exportable
+(`Store.CertificateStore.PrivateKeyExportable`). Upstream
+default is `false` (not exportable); enable only when a
+workload genuinely needs to export the key (for example
+Exchange, clustering or migration tooling).
+
+Default value: `false`
 
 ##### <a name="-win_acme--manage_scheduled_task"></a>`manage_scheduled_task`
 
@@ -324,7 +370,7 @@ Default value: `true`
 
 ### <a name="win_acme--certificate"></a>`win_acme::certificate`
 
-Requests an ACME certificate via win-acme (not yet implemented)
+Requests and manages an ACME certificate via win-acme
 
 #### Examples
 
@@ -337,13 +383,76 @@ win_acme::certificate { 'example.com':
 }
 ```
 
-##### Requesting a certificate for explicit host names
+##### Requesting a certificate for explicit host names with SANs, HTTP-01 via webroot
 
 ```puppet
 win_acme::certificate { 'example.com':
   source    => 'manual',
-  hosts     => ['example.com'],
-  webroot   => 'C:\inetpub\wwwroot',
+  hosts     => ['example.com', 'www.example.com', '*.example.com'],
+  webroot   => 'C:\\inetpub\\wwwroot',
+  validation => 'filesystem',
+  installations => [], # store only, no IIS binding changes
+}
+```
+
+##### DNS-01 with a node-local DNS script (credentials stay on the node)
+
+```puppet
+win_acme::certificate { 'example.com':
+  source          => 'manual',
+  hosts           => ['example.com', '*.example.com'],
+  validation      => 'script',
+  validation_mode => 'dns-01',
+  validation_options => {
+    'dnsscript' => 'C:\\win-acme\\dns.cmd',
+  },
+  installations   => [],
+}
+```
+
+##### TLS-ALPN-01 self-hosted validation
+
+```puppet
+win_acme::certificate { 'example.com':
+  source          => 'manual',
+  hosts           => ['example.com'],
+  validation      => 'selfhosting',
+  validation_mode => 'tls-alpn-01',
+}
+```
+
+##### Certificate store plus PFX and PEM export (passwords are Sensitive)
+
+```puppet
+win_acme::certificate { 'example.com':
+  source            => 'manual',
+  hosts             => ['example.com', 'www.example.com'],
+  stores            => ['certificatestore', 'pfxfile', 'pemfiles'],
+  certificate_store => 'My',
+  pfx_path          => 'C:\\certificates\\pfx',
+  pfx_password      => Sensitive('change-me'),
+  pem_path          => 'C:\\certificates\\pem',
+  pem_password      => Sensitive('change-me-too'),
+  key_acl_read      => ['NT AUTHORITY\\NETWORK SERVICE'],
+}
+```
+
+##### Testing against the Let's Encrypt staging environment
+
+```puppet
+win_acme::certificate { 'example.com':
+  source      => 'manual',
+  hosts       => ['example.com'],
+  acme_server => 'letsencrypt-staging',
+}
+```
+
+##### Removing a renewal (certificate itself is kept)
+
+```puppet
+win_acme::certificate { 'example.com':
+  ensure => 'absent',
+  source => 'manual',
 }
 ```
 
@@ -363,6 +472,32 @@ The following parameters are available in the `win_acme::certificate` defined ty
 * [`renewal_id`](#-win_acme--certificate--renewal_id)
 * [`emailaddress`](#-win_acme--certificate--emailaddress)
 * [`accept_tos`](#-win_acme--certificate--accept_tos)
+* [`acme_server`](#-win_acme--certificate--acme_server)
+* [`exclude_bindings`](#-win_acme--certificate--exclude_bindings)
+* [`csr_file`](#-win_acme--certificate--csr_file)
+* [`pk_file`](#-win_acme--certificate--pk_file)
+* [`validation_options`](#-win_acme--certificate--validation_options)
+* [`csr_plugin`](#-win_acme--certificate--csr_plugin)
+* [`ocsp_must_staple`](#-win_acme--certificate--ocsp_must_staple)
+* [`reuse_privatekey`](#-win_acme--certificate--reuse_privatekey)
+* [`stores`](#-win_acme--certificate--stores)
+* [`certificate_store`](#-win_acme--certificate--certificate_store)
+* [`keep_existing`](#-win_acme--certificate--keep_existing)
+* [`key_acl_read`](#-win_acme--certificate--key_acl_read)
+* [`key_acl_fullcontrol`](#-win_acme--certificate--key_acl_fullcontrol)
+* [`pfx_path`](#-win_acme--certificate--pfx_path)
+* [`pfx_filename`](#-win_acme--certificate--pfx_filename)
+* [`pfx_password`](#-win_acme--certificate--pfx_password)
+* [`centralssl_path`](#-win_acme--certificate--centralssl_path)
+* [`pem_path`](#-win_acme--certificate--pem_path)
+* [`pem_filename`](#-win_acme--certificate--pem_filename)
+* [`pem_password`](#-win_acme--certificate--pem_password)
+* [`installation_site_id`](#-win_acme--certificate--installation_site_id)
+* [`ssl_port`](#-win_acme--certificate--ssl_port)
+* [`script`](#-win_acme--certificate--script)
+* [`script_parameters`](#-win_acme--certificate--script_parameters)
+* [`renewal_days`](#-win_acme--certificate--renewal_days)
+* [`exec_timeout`](#-win_acme--certificate--exec_timeout)
 
 ##### <a name="-win_acme--certificate--source"></a>`source`
 
@@ -377,17 +512,19 @@ or `csr` (existing CSR/key pair).
 Data type: `Enum['present', 'absent']`
 
 Whether the renewal should exist (`present`, the default) or be
-removed (`absent`, implemented later via `wacs.exe --cancel`).
+cancelled (`absent`, via `wacs.exe --cancel`; certificates and
+bindings are not touched).
 
 Default value: `'present'`
 
 ##### <a name="-win_acme--certificate--hosts"></a>`hosts`
 
-Data type: `Array[String[1]]`
+Data type: `Array[Win_acme::Hostname]`
 
-Host names (including SANs) to request the certificate for.
-For `iis`, these filter the site bindings; for `manual`, they
-are the certificate host names.
+Host names (including SANs and wildcards) to request the
+certificate for. Required for `manual`; for `iis` they filter
+the site bindings (either $hosts or $site_id is required);
+unused for `csr`. Compared case-insensitively and de-duplicated.
 
 Default value: `[]`
 
@@ -395,7 +532,7 @@ Default value: `[]`
 
 Data type: `Optional[Integer[1]]`
 
-IIS site identifier(s) (`--siteid`) when $source is `iis`.
+IIS site identifier (`--siteid`) when $source is `iis`.
 
 Default value: `undef`
 
@@ -412,8 +549,8 @@ Default value: `undef`
 
 Data type: `Optional[Stdlib::Windowspath]`
 
-Web root directory for `filesystem`/`manual` validation flows
-(`--webroot`).
+Web root directory for `filesystem` validation (`--webroot`).
+Required with `validation => 'filesystem'`, rejected otherwise.
 
 Default value: `undef`
 
@@ -422,14 +559,19 @@ Default value: `undef`
 Data type: `Win_acme::Validation`
 
 Validation plugin used to prove control of the host names.
+DNS provider plugins read their credentials from node-local
+files/scripts; never pass credentials through Puppet.
 
 Default value: `'selfhosting'`
 
 ##### <a name="-win_acme--certificate--validation_mode"></a>`validation_mode`
 
-Data type: `Enum['http-01', 'dns-01']`
+Data type: `Enum['http-01', 'dns-01', 'tls-alpn-01']`
 
-Challenge type used by the validation plugin.
+Challenge type used by the validation plugin: `http-01`
+(selfhosting/filesystem/ftp/sftp/webdav/rest), `dns-01`
+(DNS provider plugins) or `tls-alpn-01` (selfhosting only).
+Incompatible plugin/mode combinations fail compilation.
 
 Default value: `'http-01'`
 
@@ -437,9 +579,9 @@ Default value: `'http-01'`
 
 Data type: `Array[String[1]]`
 
-Installation plugins run after a certificate is issued
-(for example `iis` to create/update HTTPS bindings, or `script`
-to run a deployment script).
+Installation plugins run after a certificate is issued: any of
+`iis` (create/update HTTPS bindings) and `script` (run a
+deployment script). An empty list stores the certificate only.
 
 Default value: `['iis']`
 
@@ -448,7 +590,8 @@ Default value: `['iis']`
 Data type: `Optional[String[1]]`
 
 Optional stable win-acme renewal identifier (`--id`). When
-`undef`, win-acme derives the identifier itself.
+`undef`, win-acme derives the identifier itself and the renewal
+is matched by friendly name (the title).
 
 Default value: `undef`
 
@@ -470,6 +613,262 @@ Whether to accept the ACME server terms of service
 
 Default value: `false`
 
+##### <a name="-win_acme--certificate--acme_server"></a>`acme_server`
+
+Data type: `Optional[String[1]]`
+
+Per-certificate ACMEv2 endpoint (`--baseuri`): the presets
+`letsencrypt`, `letsencrypt-staging`, `zerossl` or an explicit
+`https://` URL. `undef` uses the server configured by the
+`win_acme` class. Use `letsencrypt-staging` per certificate to
+test without touching production rate limits.
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--exclude_bindings"></a>`exclude_bindings`
+
+Data type: `Array[Win_acme::Hostname]`
+
+Host names to exclude from an `iis` source (`--excludebindings`).
+
+Default value: `[]`
+
+##### <a name="-win_acme--certificate--csr_file"></a>`csr_file`
+
+Data type: `Optional[Stdlib::Windowspath]`
+
+Path of an existing CSR file (`--csrfile`). Required with
+`source => 'csr'`; the file is managed outside Puppet.
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--pk_file"></a>`pk_file`
+
+Data type: `Optional[Stdlib::Windowspath]`
+
+Path of the private key belonging to $csr_file (`--pkfile`).
+Referenced by path only; its content is never read by Puppet.
+Required with `source => 'csr'`.
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--validation_options"></a>`validation_options`
+
+Data type: `Hash[String[1], Variant[String[1], Integer, Boolean]]`
+
+Extra non-secret validation plugin arguments, passed as
+`--<key> <value>` (Boolean `true` passes a bare switch).
+Keys must match `\A[a-z][a-z0-9-]*\z`; keys that look like
+credentials (password, secret, token, api-key, private-key,
+credential) are rejected - configure those on the node instead.
+
+Default value: `{}`
+
+##### <a name="-win_acme--certificate--csr_plugin"></a>`csr_plugin`
+
+Data type: `Win_acme::CsrPlugin`
+
+Key generation plugin (`--csr`): `rsa` or `ec`. Ignored for
+`source => 'csr'`, which uses the supplied key pair. Key size
+and EC curve are global settings (`$rsa_key_bits` /
+`$ec_curve` on the `win_acme` class).
+
+Default value: `'rsa'`
+
+##### <a name="-win_acme--certificate--ocsp_must_staple"></a>`ocsp_must_staple`
+
+Data type: `Boolean`
+
+Request the OCSP Must-Staple extension (`--ocsp-must-staple`).
+
+Default value: `false`
+
+##### <a name="-win_acme--certificate--reuse_privatekey"></a>`reuse_privatekey`
+
+Data type: `Boolean`
+
+Reuse the same private key across renewals
+(`--reuse-privatekey`, e.g. for DANE).
+
+Default value: `false`
+
+##### <a name="-win_acme--certificate--stores"></a>`stores`
+
+Data type: `Array[Win_acme::StorePlugin, 1]`
+
+Store plugins to save the certificate to, comma-combined into
+one renewal: `certificatestore` (Windows certificate store,
+LocalMachine), `userstore`, `pfxfile`, `pemfiles`, `centralssl`.
+At least one store is required.
+
+Default value: `['certificatestore']`
+
+##### <a name="-win_acme--certificate--certificate_store"></a>`certificate_store`
+
+Data type: `Optional[String[1]]`
+
+Name of the LocalMachine certificate store for the
+`certificatestore` plugin (`--certificatestore`), for example
+`My` (LocalMachine\My, Personal) or `WebHosting`. `undef` uses
+win-acme's default (WebHosting where it exists, else My).
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--keep_existing"></a>`keep_existing`
+
+Data type: `Boolean`
+
+Do not remove the previous certificate on renewal
+(`--keepexisting`; `certificatestore`/`userstore` only).
+
+Default value: `false`
+
+##### <a name="-win_acme--certificate--key_acl_read"></a>`key_acl_read`
+
+Data type: `Array[String[1]]`
+
+Additional principals granted read access to the private key
+(`--acl-read`, `certificatestore` only), e.g. service accounts.
+
+Default value: `[]`
+
+##### <a name="-win_acme--certificate--key_acl_fullcontrol"></a>`key_acl_fullcontrol`
+
+Data type: `Array[String[1]]`
+
+Additional principals granted full control of the private key
+(`--acl-fullcontrol`, `certificatestore` only).
+
+Default value: `[]`
+
+##### <a name="-win_acme--certificate--pfx_path"></a>`pfx_path`
+
+Data type: `Optional[Stdlib::Windowspath]`
+
+Directory for `.pfx` exports of the `pfxfile` plugin
+(`--pfxfilepath`). Required when `pfxfile` is in $stores.
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--pfx_filename"></a>`pfx_filename`
+
+Data type: `Optional[String[1]]`
+
+File name prefix for `pfxfile` exports (`--pfxfilename`).
+Defaults to the common name.
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--pfx_password"></a>`pfx_password`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+Password for `.pfx` exports (`--pfxpassword` for `pfxfile`,
+`--centralsslstore` files for `centralssl`). Sensitive: stored
+by Puppet only as redacted file content under
+`<install_dir>\.puppet\secrets\` and handed to wacs.exe at
+runtime; win-acme encrypts it in its own renewal store.
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--centralssl_path"></a>`centralssl_path`
+
+Data type: `Optional[Stdlib::Windowspath]`
+
+IIS Central Certificate Store directory for the `centralssl`
+plugin (`--centralsslstore`). Required when `centralssl` is in
+$stores.
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--pem_path"></a>`pem_path`
+
+Data type: `Optional[Stdlib::Windowspath]`
+
+Directory for `.pem` exports of the `pemfiles` plugin
+(`--pemfilespath`). Required when `pemfiles` is in $stores.
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--pem_filename"></a>`pem_filename`
+
+Data type: `Optional[String[1]]`
+
+File name prefix for `pemfiles` exports (`--pemfilesname`).
+Defaults to the common name. Exported files are
+`<name>-crt.pem`, `<name>-key.pem`, `<name>-chain.pem` and
+`<name>-chain-only.pem`.
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--pem_password"></a>`pem_password`
+
+Data type: `Optional[Sensitive[String[1]]]`
+
+Password for the PEM private key file (`--pempassword`).
+Sensitive, handled like $pfx_password.
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--installation_site_id"></a>`installation_site_id`
+
+Data type: `Optional[Integer[1]]`
+
+IIS site to install new bindings on (`--installationsiteid`).
+Only with `iis` in $installations; defaults to the source site.
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--ssl_port"></a>`ssl_port`
+
+Data type: `Optional[Integer[1, 65535]]`
+
+Port for newly created HTTPS bindings (`--sslport`). Only
+with `iis` in $installations; defaults to 443 upstream.
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--script"></a>`script`
+
+Data type: `Optional[String[1]]`
+
+Deployment script for the `script` installation plugin
+(`--script`). Required when `script` is in $installations.
+The script reads any secrets it needs from the node itself.
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--script_parameters"></a>`script_parameters`
+
+Data type: `Optional[String[1]]`
+
+Parameters for $script (`--scriptparameters`). Never put
+secrets in this string; let the script load them on the node.
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--renewal_days"></a>`renewal_days`
+
+Data type: `Optional[Integer[0, 365]]`
+
+Certificate freshness window in days used by this resource's
+own guard: a certificate expiring within this window is
+treated as due. `undef` uses the `win_acme` class
+`$renewal_days`. Note the daily `wacs.exe --renew` task
+applies the class-level window every day regardless.
+
+Default value: `undef`
+
+##### <a name="-win_acme--certificate--exec_timeout"></a>`exec_timeout`
+
+Data type: `Integer[1]`
+
+Timeout in seconds for the wacs.exe create/cancel executions.
+Issuance involves ACME round-trips and DNS propagation, so the
+default is generous.
+
+Default value: `1200`
+
 ## Data types
 
 ### <a name="Win_acme--Arch"></a>`Win_acme::Arch`
@@ -488,6 +887,16 @@ before extraction; anything that is not exactly 64 hex characters is
 rejected at catalog compilation time.
 
 Alias of `Pattern['\A[0-9a-fA-F]{64}\z']`
+
+### <a name="Win_acme--CsrPlugin"></a>`Win_acme::CsrPlugin`
+
+CSR plugin used by a win-acme renewal to generate the key pair
+and certificate signing request. Mirrors the wacs --csr CLI
+argument. Key size (RSA) and curve (EC) are global win-acme
+settings managed by the win_acme class parameters
+$rsa_key_bits / $ec_curve, not per-renewal arguments.
+
+Alias of `Enum['rsa', 'ec']`
 
 ### <a name="Win_acme--DownloadUrl"></a>`Win_acme::DownloadUrl`
 
@@ -508,23 +917,51 @@ RFC 5322 validation.
 
 Alias of `Pattern['\A[^@\s]+@[^@\s]+\.[^@\s]+\z']`
 
+### <a name="Win_acme--Hostname"></a>`Win_acme::Hostname`
+
+DNS host name accepted in certificate host lists, including a
+leading wildcard label (`*.example.com`) for wildcard
+certificates. Deliberately a pragmatic shape check (labels of
+letters/digits/hyphens, no leading/trailing hyphen per label);
+whether a name may be issued for a given ACME account is decided
+by the ACME server during validation.
+
+Alias of `Pattern['\A(\*\.)?[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\z']`
+
 ### <a name="Win_acme--Source"></a>`Win_acme::Source`
 
 Source plugin used by a win-acme renewal to enumerate the hosts that
 a certificate is requested for. Mirrors the wacs --source CLI argument.
-Used by win_acme::certificate; the certificate resource itself is not
-implemented yet (see docs/adr/0006-certificate-resource-design.md).
+Used by win_acme::certificate to select the hosts a certificate
+is requested for.
 
 Alias of `Enum['iis', 'manual', 'csr']`
 
+### <a name="Win_acme--StorePlugin"></a>`Win_acme::StorePlugin`
+
+Store plugin used by a win-acme renewal to save the issued
+certificate. Mirrors the wacs --store CLI argument; several
+plugins may be combined in one renewal. The `keyvault` plugin is
+deliberately not listed: it needs cloud credentials in the
+renewal arguments, which must never enter a Puppet catalog
+(see docs/adr/0012-certificate-resource-implementation.md).
+
+Alias of `Enum['certificatestore', 'userstore', 'pfxfile', 'pemfiles', 'centralssl']`
+
 ### <a name="Win_acme--Validation"></a>`Win_acme::Validation`
 
-Validation plugin used by a win-acme renewal to prove control over the
-requested host names. Mirrors the wacs --validation CLI argument.
-Used by win_acme::certificate; the certificate resource itself is not
-implemented yet (see docs/adr/0006-certificate-resource-design.md).
+Validation plugin used by a win-acme renewal to prove control
+over the requested host names. Mirrors the wacs --validation CLI
+argument. The frozen 0.1.0 values (`selfhosting`, `filesystem`)
+are kept; DNS-01 provider plugins and the remaining HTTP-01
+plugins were added when certificate management was implemented
+(see docs/adr/0012-certificate-resource-implementation.md).
+Provider credentials are never passed through Puppet: plugins
+read them from node-local files or scripts, and only non-secret
+plugin arguments may be given via the certificate resource's
+$validation_options parameter.
 
-Alias of `Enum['selfhosting', 'filesystem']`
+Alias of `Enum['selfhosting', 'filesystem', 'ftp', 'sftp', 'webdav', 'rest', 'manual', 'script', 'acme-dns', 'azure', 'cloudflare', 'digitalocean', 'dnsmadeeasy', 'dnsexit', 'dreamhost', 'godaddy', 'gcpdns', 'infomaniak', 'linode', 'lua', 'ns1', 'route53', 'simply', 'transip', 'alibaba', 'tencent']`
 
 ### <a name="Win_acme--Version"></a>`Win_acme::Version`
 

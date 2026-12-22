@@ -29,16 +29,20 @@ but is written specifically for Windows and the win-acme plugin model.
 Windows-specific operations (archive extraction) use PowerShell, and
 Bolt tasks are provided for ad-hoc renewal operations.
 
-**Status: 0.2.0 — installation and configuration.** This release
-installs a pinned win-acme release (idempotent, checksum-verified,
-upgradeable/downgradable by changing `$version`), manages
-`settings.json` (ACME server incl. Let's Encrypt production/staging
-presets, account/notification email, proxy and global defaults) and
-the daily `wacs.exe --renew` scheduled task. Certificate and renewal
-management (`win_acme::certificate`) is designed — its public API is
-frozen and documented — but not yet implemented; it fails fast with a
-clear message. See
-[ADR 0006](docs/adr/0006-certificate-resource-design.md),
+**Status: 0.3.0 — installation, configuration and certificates.**
+This release installs a pinned win-acme release (idempotent,
+checksum-verified, upgradeable/downgradable by changing `$version`),
+manages `settings.json` (ACME server incl. Let's Encrypt
+production/staging presets, account/notification email, proxy,
+global defaults and private-key settings) and the daily
+`wacs.exe --renew` scheduled task, and manages certificates through
+`win_acme::certificate`: one resource per win-acme renewal (title =
+friendly name) covering manual/IIS/CSR sources, multiple hosts and
+SANs, HTTP-01/DNS-01/TLS-ALPN-01 validation, production/staging
+ACME environments, Windows certificate stores plus PFX/PEM export,
+private-key properties and renewal — idempotently, without secrets
+in Puppet reports. See
+[ADR 0012](docs/adr/0012-certificate-resource-implementation.md),
 [ADR 0010](docs/adr/0010-install-idempotence-upgrade-scheduled-task.md)
 and [Limitations](#limitations).
 
@@ -87,17 +91,34 @@ Module dependencies (see `metadata.json`):
 * With `ensure => 'absent'`, removes the scheduled task first, then
   `install_dir` recursively. win-acme state under
   `%programdata%\win-acme\...` (accounts, renewals) is preserved.
+* With `win_acme::certificate` resources: creates/updates win-acme
+  renewals (one unattended `wacs.exe --source` run per changed
+  certificate), which issue certificates into the configured
+  stores/exports and IIS bindings. Desired state is recorded under
+  `<install_dir>\.puppet\certificates\`, export passwords (when
+  given as `Sensitive`) under `<install_dir>\.puppet\secrets\`.
+  `ensure => 'absent'` cancels the renewal (`wacs.exe --cancel`)
+  and removes those artifacts; issued certificates and bindings
+  are kept.
+* Global private-key settings in `settings.json`
+  (`rsa_key_bits`, `ec_curve`, `private_key_exportable`) apply to
+  certificates issued after they change.
 
-It does **not** yet create ACME accounts, request certificates, or
-touch IIS bindings. Nothing else on the node is modified.
+The module does **not** register ACME accounts with fabricated
+state (win-acme creates the account on first unattended use), and
+it never revokes certificates — revocation stays a deliberate
+operator action.
 
 ### Beginning with win_acme
 
 The target node needs outbound HTTPS access to
 `github.com` (release download) — or set `download_url`/`checksum`
-to install from an internal artifact mirror. Puppet must run with
-administrator privileges, as with any software installation on
-Windows.
+to install from an internal artifact mirror — and outbound HTTPS
+to the ACME server. Certificate validation additionally needs
+inbound reachability depending on the plugin (port 80 for HTTP-01
+self-hosting, 443 for TLS-ALPN-01, or DNS API/file-system access
+for DNS-01/filesystem). Puppet must run with administrator
+privileges, as with any software installation on Windows.
 
 ```puppet
 include win_acme
@@ -192,20 +213,107 @@ bolt task run win_acme::renew friendlyname=example.com force=true --nodes <node>
 bolt task run win_acme::list --nodes <node>
 ```
 
-### Certificate management (roadmap)
+### Certificates
 
-The planned `win_acme::certificate` defined type — one resource per
-win-acme renewal, titled by friendly name — is specified in
-[ADR 0006](docs/adr/0006-certificate-resource-design.md). Until that
-milestone, declaring it fails fast:
+`win_acme::certificate` declares one win-acme renewal. The title is
+the win-acme friendly name. Declare the `win_acme` class first; the
+daily scheduled task then renews every declared certificate before
+expiry.
+
+Certificate for an IIS site (HTTP-01 self-hosted validation, stored
+in `WebHosting`/`My` and bound by the IIS installation plugin):
 
 ```puppet
-# NOT YET IMPLEMENTED — fails catalog compilation with a clear message.
+include win_acme
+
 win_acme::certificate { 'example.com':
-  source => 'manual',
-  hosts  => ['example.com'],
+  source => 'iis',
+  hosts  => ['example.com', 'www.example.com'],
 }
 ```
+
+Explicit host names with SANs and a wildcard, validated by writing
+challenge files into a webroot:
+
+```puppet
+win_acme::certificate { 'example.com':
+  source     => 'manual',
+  hosts      => ['example.com', 'www.example.com', '*.example.com'],
+  webroot    => 'C:\inetpub\wwwroot',
+  validation => 'filesystem',
+  installations => [], # certificate store only, no IIS bindings
+}
+```
+
+DNS-01 through a node-local script (the script owns the DNS
+provider credentials — Puppet never sees them), and TLS-ALPN-01 is
+available with `validation => 'selfhosting'`,
+`validation_mode => 'tls-alpn-01'`:
+
+```puppet
+win_acme::certificate { 'example.com':
+  source             => 'manual',
+  hosts              => ['example.com', '*.example.com'],
+  validation         => 'script',
+  validation_mode    => 'dns-01',
+  validation_options => { 'dnsscript' => 'C:\win-acme\dns.cmd' },
+  installations      => [],
+}
+```
+
+Certificate store plus `.pfx`/`.pem` export, private-key ACLs and
+Sensitive export passwords:
+
+```puppet
+win_acme::certificate { 'example.com':
+  source            => 'manual',
+  hosts             => ['example.com', 'www.example.com'],
+  stores            => ['certificatestore', 'pfxfile', 'pemfiles'],
+  certificate_store => 'My', # LocalMachine\My
+  pfx_path          => 'C:\certificates\pfx',
+  pfx_password      => Sensitive('change-me'), # from ENC/Hiera, not literally
+  pem_path          => 'C:\certificates\pem',
+  pem_password      => Sensitive('change-me-too'),
+  key_acl_read      => ['NT AUTHORITY\NETWORK SERVICE'],
+  installations     => [],
+}
+```
+
+Test against the Let's Encrypt staging environment per certificate
+(or globally with the class preset), and remove a renewal without
+touching the issued certificate or its bindings:
+
+```puppet
+win_acme::certificate { 'example.com':
+  source      => 'manual',
+  hosts       => ['example.com'],
+  acme_server => 'letsencrypt-staging',
+}
+
+win_acme::certificate { 'old.example.com':
+  ensure => 'absent',
+  source => 'manual',
+}
+```
+
+How idempotence works: each resource writes a secret-free
+desired-state JSON under `<install_dir>\.puppet\certificates\` and
+a PowerShell helper creates the renewal with one unattended
+`wacs.exe --source` run. Before running, a guard verifies that the
+previously applied configuration (hashed, including the password
+files) still matches, that the renewal still exists, and that
+every configured store holds a fresh certificate or the expected
+export files. Steady-state runs therefore change and issue
+nothing; changing a parameter, deleting the renewal or the
+certificate, or approaching expiry re-creates exactly that one
+renewal. Secrets: passwords are `Sensitive`, reach the node only
+as redacted file content, are handed to `wacs.exe` by the helper
+at runtime, and are redacted from its output — they never appear
+in reports. DNS credentials are refused by the API on purpose
+(`validation_options` keys that look like credentials fail
+compilation); use node-local credential files or scripts. See
+[ADR 0012](docs/adr/0012-certificate-resource-implementation.md)
+and `examples/certificate-*.pp`.
 
 ## Reference
 
@@ -216,12 +324,25 @@ win_acme::certificate { 'example.com':
 
 ## Limitations
 
-* Certificate/renewal management is designed but not implemented yet
-  (see ADR 0006). Plan a follow-up milestone before relying on this
-  module for issuance. ACME *account* registration likewise happens
-  inside `wacs.exe` on first unattended registration; the module
-  only configures the contact/notification email in `settings.json`
-  (ADR 0011).
+* ACME *account* registration happens inside `wacs.exe` on first
+  unattended registration; the module only configures the
+  contact/notification email in `settings.json` (ADR 0011) and can
+  pass `--emailaddress`/`--accepttos` on a certificate resource
+  for that first run.
+* DNS provider credentials are never accepted by Puppet (by
+  design, see ADR 0012): DNS-01 provider plugins must read their
+  credentials from node-local files or scripts, exactly like the
+  `script` validation/installation hooks. The Azure KeyVault store
+  plugin is likewise out of scope for the catalog.
+* Export-file freshness (`pfxfile`/`pemfiles`/`centralssl`) is
+  checked by existence; expiry-based freshness is enforced for
+  certificate-store certificates. Exports are refreshed by the
+  daily `wacs.exe --renew` run at the class `$renewal_days`
+  window.
+* Real-issuance acceptance tests need a publicly reachable host
+  name for the node (HTTP-01/TLS-ALPN-01/DNS-01), so they are
+  opt-in via environment variables; see
+  `spec/acceptance/win_acme_spec.rb`.
 * Only the `pluggable` win-acme release edition is supported
   (upstream stopped shipping `trimmed` assets in 2.4.x; see
   [ADR 0004](docs/adr/0004-install-source.md)).

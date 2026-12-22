@@ -1,6 +1,8 @@
 # ADR 0006: Certificate resource design (frozen API, deferred implementation)
 
-- Status: Accepted (API frozen; implementation pending)
+- Status: Superseded in part by ADR 0012 (implementation landed in
+  0.3.0; the frozen parameter API below was kept unchanged, additive
+  parameters were added on top)
 - Date: 2026-12-22
 
 ## Context

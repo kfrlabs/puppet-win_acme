@@ -13,9 +13,11 @@
 #   the release ZIP is retained in `<install_dir>\.cache` and its
 #   SHA-256 checksum is the upgrade trigger (see
 #   docs/adr/0010-install-idempotence-upgrade-scheduled-task.md).
-#   Certificate and renewal management (`win_acme::certificate`) is
-#   designed but not yet implemented; see
-#   docs/adr/0006-certificate-resource-design.md.
+#   Certificates are managed with the `win_acme::certificate`
+#   defined type (one win-acme renewal per resource, title =
+#   friendly name); its renewals are executed by the daily
+#   `wacs.exe --renew` scheduled task managed here. See
+#   docs/adr/0012-certificate-resource-implementation.md.
 #
 # @example Declaring the class with defaults
 #   include win_acme
@@ -124,6 +126,27 @@
 #   certificate due for renewal (`ScheduledTask.RenewalDays`).
 #   Upstream default is 55; changing it only affects when
 #   `wacs.exe --renew` picks a renewal up, not the daily task trigger.
+#   Certificates declared with `win_acme::certificate` use the same
+#   value as their freshness window unless overridden per resource.
+# @param rsa_key_bits
+#   RSA private key size in bits for certificates generated with
+#   the `rsa` CSR plugin (`Csr.Rsa.KeyBits` in `settings.json`).
+#   Upstream default (and win-acme's minimum) is 3072/2048
+#   respectively; this parameter defaults to the upstream 3072.
+#   Changing it affects newly issued certificates (including the
+#   next renewal of existing ones), not stored keys.
+# @param ec_curve
+#   Named EC curve for certificates generated with the `ec` CSR
+#   plugin (`Csr.Ec.CurveName` in `settings.json`). Upstream
+#   default is `secp384r1`; the ACME server must support the
+#   chosen curve.
+# @param private_key_exportable
+#   Whether private keys saved to the Windows certificate store
+#   are marked exportable
+#   (`Store.CertificateStore.PrivateKeyExportable`). Upstream
+#   default is `false` (not exportable); enable only when a
+#   workload genuinely needs to export the key (for example
+#   Exchange, clustering or migration tooling).
 # @param manage_scheduled_task
 #   Whether to manage the scheduled task that runs
 #   `<install_dir>\wacs.exe --renew` daily. The task is removed before
@@ -164,6 +187,9 @@ class win_acme (
   Optional[String[1]] $proxy_url = undef,
   Boolean $version_check = false,
   Integer[1, 365] $renewal_days = 55,
+  Integer[2048, 16384] $rsa_key_bits = 3072,
+  Enum['secp256r1', 'secp384r1', 'secp521r1'] $ec_curve = 'secp384r1',
+  Boolean $private_key_exportable = false,
   Boolean $manage_scheduled_task = true,
   Optional[String[1]] $scheduled_task_name = undef,
   Pattern['\A([01]\d|2[0-3]):[0-5]\d\z'] $scheduled_task_time = '09:00',
